@@ -1,0 +1,37 @@
+--- a/app/src/main/java/com/viitube/proxy/YoutubeiResponses.java
++++ b/app/src/main/java/com/viitube/proxy/YoutubeiResponses.java
+@@ -2304,11 +2304,12 @@
+      * The enclosing comments_header renderer is deliberately not used for 15.33.34+.
+      */
+     private static byte[] commentSimpleboxPayload(String picture, String placeholder,
+-                                                   byte[] tapEndpoint, boolean compact) {
++                                                   byte[] tapEndpoint) {
+         com.viitube.proxy.proto.ProtoWriter box = new com.viitube.proxy.proto.ProtoWriter();
+-        if (compact) box.writeInt32(12, 2);
+-        int avatarSize = compact ? 14 : 24;
+-        box.writeBytes(3, browseThumbnails(avatarOrDefault(picture), avatarSize, avatarSize).toByteArray());
++        // This is a commenter preview, not the reply-composer variant. Do not set the reply-style
++        // field 12: on 15.33.34+ that style can suppress the picture in the watch-page row. Supply
++        // a normal-size source thumbnail and let the renderer scale it to its avatar slot.
++        box.writeBytes(3, nextThumbnails(avatarOrDefault(picture), 88, 88).toByteArray());
+         box.writeBytes(4, formattedBytes(placeholder));
+         if (tapEndpoint != null) box.writeBytes(5, tapEndpoint);
+         return box.toByteArray();
+@@ -2402,7 +2403,7 @@
+                 .addRun(new AndroidFullNextProto.TextRuns.TextRun().setText(tr("Comments")));
+         if (!count.isEmpty()) {
+             title.addRun(new AndroidFullNextProto.TextRuns.TextRun()
+-                    .setText(" " + count).setColor(0xFF9E9E9E));
++                    .setText("\u00A0\u00A0" + count).setColor(0xFF9E9E9E));
+         }
+         section.setSectionHeader(new AndroidFullNextProto.Root.Contents.SingleColumnWatchNextResults
+                 .SingleColumnWatchNextResultsContents.Results.ResultsContents.ItemSectionRenderer.Header()
+@@ -2439,7 +2440,7 @@
+         // author/time line, reply-count link, or separate "View all comments" button: tapping the
+         // compact avatar/text row itself opens the full proxy-owned comments panel.
+         section.addContent(nextSectionContents().addRaw(93764576,
+-                new EncodedProtoMessage(commentSimpleboxPayload(photo, previewText, openPanel, true))));
++                new EncodedProtoMessage(commentSimpleboxPayload(photo, previewText, openPanel))));
+ 
+         return listEntry().addItemSectionRender(section);
+     }

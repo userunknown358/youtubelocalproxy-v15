@@ -1,0 +1,184 @@
+--- a/app/src/main/java/com/viitube/proxy/YoutubeiResponses.java
++++ b/app/src/main/java/com/viitube/proxy/YoutubeiResponses.java
+@@ -2294,25 +2294,26 @@
+     }
+ 
+     /**
+-     * commentSimpleboxRenderer awmt: button = 1 {65153809: button {serviceEndpoint = 7 {the
+-     * createCommentEndpoint}}} (the dialog's submit), picture = 3, placeholder = 4, and
+-     * navigationEndpoint = 5, which when present is run on a tap instead of the dialog.
++     * Build the collapsed watch-page preview with a renderer that 15.33.34 actually accepts as
++     * an item-section row. commentSimpleboxRenderer is only consumed inside the app's special
++     * comments-header presenter; placing it directly in itemSectionRenderer.contents is silently
++     * ignored, which is why the previous preview had a heading but no avatar or text.
++     *
++     * A minimal commentThreadRenderer uses the normal, proven comment-row presenter, but omits
++     * author, timestamp, actions and reply renderer. The only visible content is the avatar and
++     * the preview text, matching the compact watch-page reference. The row's click command opens
++     * the proxy-built full comments panel.
+      */
+-    /**
+-     * The compact commentSimpleboxRenderer payload used for the watch-page teaser. Keeping the
+-     * renderer as a single row gives the proxy a fixed hierarchy: small avatar + one-line text.
+-     * The enclosing comments_header renderer is deliberately not used for 15.33.34+.
+-     */
+-    private static byte[] commentSimpleboxPayload(String picture, String placeholder,
+-                                                   byte[] tapEndpoint) {
+-        com.viitube.proxy.proto.ProtoWriter box = new com.viitube.proxy.proto.ProtoWriter();
+-        // This is a commenter preview, not the reply-composer variant. Do not set the reply-style
+-        // field 12: on 15.33.34+ that style can suppress the picture in the watch-page row. Supply
+-        // a normal-size source thumbnail and let the renderer scale it to its avatar slot.
+-        box.writeBytes(3, nextThumbnails(avatarOrDefault(picture), 88, 88).toByteArray());
+-        box.writeBytes(4, formattedBytes(placeholder));
+-        if (tapEndpoint != null) box.writeBytes(5, tapEndpoint);
+-        return box.toByteArray();
++    private static AndroidFullNextProto.CommentThreadRenderer commentPreviewThread(
++            String commentId, String picture, String previewText, byte[] openPanel) {
++        AndroidFullNextProto.CommentRenderer preview = new AndroidFullNextProto.CommentRenderer()
++                .setAuthorThumbnail(nextThumbnails(avatarOrDefault(picture), 48, 48))
++                .setContent(nextRuns(previewText));
++        if (commentId != null && !commentId.isEmpty()) preview.setCommentId(commentId);
++        if (openPanel != null) preview.addRawField(32, openPanel);
++        return new AndroidFullNextProto.CommentThreadRenderer()
++                .setComment(new AndroidFullNextProto.CommentThreadRenderer.CommentWrapper()
++                        .setComment(preview));
+     }
+ 
+     private static byte[] simplebox(String picture, String placeholder, String createParams,
+@@ -2386,9 +2387,9 @@
+ 
+     /**
+      * Proxy-owned comments entry point for 15.33.34 and later. The collapsed watch-page section
+-     * is composed from a standard section header and a compact commentSimpleboxRenderer row; it
+-     * does not use the APK's comments_header.xml, commentThreadRenderer, or a separate button.
+-     * The row's navigation endpoint opens the proxy-generated comments panel.
++     * is composed from a standard section header and one minimal commentThreadRenderer row. It
++     * does not use the APK's comments_header.xml or a separate button. The comment row's command
++     * opens the proxy-generated full comments panel.
+      */
+     private static AndroidFullNextProto.Root.Contents.SingleColumnWatchNextResults
+             .SingleColumnWatchNextResultsContents.Results.ResultsContents commentsEntryPoint(
+@@ -2425,10 +2426,12 @@
+                 sectionListOf(listEntry().addItemSectionRender(panelList)));
+         byte[] openPanel = showPanel(COMMENTS_PANEL_ID, panelBytes);
+ 
++        String commentId = "";
+         String photo;
+         String previewText;
+         if (!comments.isEmpty()) {
+             InnertubeEndpoint.Comment first = comments.get(0);
++            commentId = first.id;
+             photo = first.avatar;
+             previewText = commentPreview(first.text);
+         } else {
+@@ -2436,11 +2439,13 @@
+             previewText = tr("Add a comment...");
+         }
+ 
+-        // This is intentionally the only content row in the collapsed section. There is no
+-        // author/time line, reply-count link, or separate "View all comments" button: tapping the
+-        // compact avatar/text row itself opens the full proxy-owned comments panel.
+-        section.addContent(nextSectionContents().addRaw(93764576,
+-                new EncodedProtoMessage(commentSimpleboxPayload(photo, previewText, openPanel))));
++        // This is intentionally the only content row in the collapsed section. The standard
++        // commentThreadRenderer is a renderer the watch page actually consumes in item-section
++        // contents; a commentSimpleboxRenderer here is silently ignored by 15.33.34. The minimal
++        // commentRenderer contains only the commenter thumbnail and text (no author/time/replies
++        // toolbar), and tapping it opens the proxy-owned full comments panel.
++        section.addContent(nextSectionContents().addCommentThread(
++                commentPreviewThread(commentId, photo, previewText, openPanel)));
+ 
+         return listEntry().addItemSectionRender(section);
+     }
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,6 +1,6 @@
+ # Unreleased
+ 
+-- **15.33.34+ watch-page comments preview avatar and count spacing correction**: the collapsed section remains a single compact `commentSimpleboxRenderer` row that opens the proxy-built `comment-item-section` panel. Removed the reply-composer style flag from that preview (it could suppress the avatar), now supplies the commenter picture as a normal 88×88 watch-page thumbnail and lets the renderer scale it to the avatar slot. Added a small two-nonbreaking-space gap between “Comments” and the count. No author/time line, reply-count link, or separate “View all comments” button is added. The full comments panel is unchanged. Built and signature/ZIP verified; device rendering still needs confirmation.
++- **15.33.34+ collapsed watch-page comments preview — renderer visibility fix**: the previous builds placed `commentSimpleboxRenderer` (93764576) directly in ordinary `itemSectionRenderer.contents`. Inspection of the exact 15.33.34 APK shows that renderer is only consumed by the special comments-header presenter, so the watch-page list silently dropped the preview row and left only the heading/count visible. The collapsed section now contains a real `commentThreadRenderer` (62285833) with a deliberately minimal `commentRenderer`: author thumbnail (field 2), text (field 4), optional comment id (field 9), and a tap command (field 32) to open the proxy-generated full comments panel. It omits the author name, timestamp, reply renderer, and action toolbar, so the visible row is just avatar + comment text. The two-nonbreaking-space gap after “Comments” is retained. The full comments panel is unchanged. APK compiled, aligned and signature-verified; device rendering/navigation still need confirmation.
+ 
+ ## 15.33+ search page and watch-page Up next use the wide video card (untested on device)
+ - Search results (first page and continuations) and the watch page's Up next list (shelf, plain section and
+--- a/HANDOFF.md
++++ b/HANDOFF.md
+@@ -314,17 +314,16 @@
+ - **Create button**: Configurable via proxy Settings -> Layout (`"Enable create button on header"`). When disabled (default), the `(+)` create button (`yt_outline_add_circle_black_36.png`, ID 734) sits on the bottom pivot bar. When enabled, it is removed from the pivot bar and re-added to the top header bar with the video camera icon (ID 141).
+ - **Library playlists header**: Configured in `SortMenuProto.MenuHeader` (`88941025`) with heading `"Playlists"` on field 4 (far left) and sort menu `"Recently added"` on field 3 (far right).
+ 
+-### 15.33.34+ collapsed watch-page comments preview — reference-layout correction
++### 15.33.34+ collapsed watch-page comments preview — renderer visibility correction
+ 
+-The collapsed watch-page section is proxy-composed as a standard `itemSectionRenderer`:
++The collapsed watch-page comments entry is proxy-composed as one standard `itemSectionRenderer`:
+ 
+-- `itemSectionHeaderRenderer`: `Comments` and the count, with a small additional gap before the count.
+-- One compact `commentSimpleboxRenderer` row: the first comment's text preview and its commenter picture.
+-- The row's `navigationEndpoint` opens the proxy-built `comment-item-section` engagement panel.
++- `itemSectionHeaderRenderer`: `Comments` and the count, with a small gap before the count.
++- One `commentThreadRenderer` (`62285833`) containing a minimal `commentRenderer` (`62285947`). The comment renderer carries only the author thumbnail (field 2), comment text (field 4), optional comment id (field 9), and a tap command (field 32) that opens the proxy-built `comment-item-section` engagement panel. It deliberately does not carry author name, timestamp, toolbar actions or the thread's replies renderer, so the preview contains only avatar + comment text.
+ 
+-The preview must **not** use the reply-composer style flag (comment simplebox field 12 = 2). That style caused the commenter picture to disappear in the collapsed watch-page row. The picture is sent using the watch-page thumbnail schema with an 88×88 source image; the client renderer scales it to the avatar slot. Do **not** add a `commentThreadRenderer` or a separate `buttonRenderer` to this collapsed section. Those produced the incorrect layout with author/time metadata, a "View N replies" line, and a separate "VIEW ALL COMMENTS" button. The preview text is flattened and capped at 44 Unicode code points; the row excludes image/media payloads, so long comments and attachments cannot grow the collapsed container. The full panel still uses its existing comment-thread renderer, sort menu, composer, continuation, reply actions, post/delete handling and cache invalidation.
++**Root cause of the previous invisible preview:** `commentSimpleboxRenderer` (`93764576`) is not a general item-section row in 15.33.34. The APK's `comments_header` presenter consumes it only through its special comments-header content slot. Sending it directly as an ordinary item-section content renderer made the client silently drop the row. The latest implementation uses `commentThreadRenderer`, which is already supported in the watch-page item-section content list and is also used for the full comment list.
+ 
+-This removes the watch-page teaser's dependency on the APK's `comments_header.xml` and its sizing/child placement. The app paints the standard renderer primitives, but the proxy owns the collapsed section's hierarchy and content. **Build and signature checks passed; actual avatar visibility and tap navigation still need confirmation on YouTube 15.33.34+ on a device.**
++The proxy controls the collapsed section hierarchy and the renderer payload; the APK still paints the standard comment row using its native renderer. This avoids the special `comments_header.xml` container while using a renderer the watch page actually displays. The full panel retains its existing composer, sort menu, threads, replies, continuation, post/delete handling and cache invalidation. **Compiled, aligned and signature-verified; the avatar/text rendering and panel tap still need on-device confirmation in YouTube 15.33.34+.**
+ 
+ ## Offline APK build — 2026-12-01 avatar and spacing correction
+ 
+--- a/BUILD_RESULT_2026-12-01.md
++++ b/BUILD_RESULT_2026-12-01.md
+@@ -1,32 +1,33 @@
+-# Build result — comments preview avatar and count spacing correction (2026-12-01)
++# Build result — visible collapsed comments preview (2026-12-01)
+ 
+-APK: `YoutubeLocalProxy-comments-preview-icon-spacing.apk`
++APK: `YoutubeLocalProxy-comments-visible-preview.apk`
+ 
+-## Change
++## Root cause and correction
+ 
+-- Removed the reply-composer style flag (field 12 = 2) from the collapsed comments `commentSimpleboxRenderer`.
+-- Changed the preview avatar source thumbnail to 88×88 using the watch-page thumbnail schema. The client still scales it to the preview avatar slot.
+-- Added two nonbreaking spaces between the “Comments” heading and its count.
+-- Kept the proxy-built comments engagement panel and preview row navigation endpoint unchanged.
+-- Kept the preview limited to one row, without author/time metadata, reply-count link, or separate “View all comments” button.
++The previous icon-spacing build sent `commentSimpleboxRenderer` (93764576) as an ordinary `itemSectionRenderer.contents` item. That renderer is only consumed by the 15.33.34 app's special comments-header presenter, so it was silently ignored in the watch-page item list. This is why changing the thumbnail size did not make the preview visible.
+ 
+-## Android package
++The collapsed entry now sends a standard `commentThreadRenderer` (62285833) containing a minimal `commentRenderer` (62285947). The comment payload carries only:
++
++- field 2: author thumbnail, using the same watch-page thumbnail format as the working comments list;
++- field 4: preview text, flattened and capped at 44 Unicode code points;
++- field 9: comment id when available;
++- field 32: a show-engagement-panel command that opens the proxy-generated full comments panel.
++
++It omits author name, timestamp, the replies renderer and comment action toolbar. The section header retains the two-nonbreaking-space gap after “Comments”. The full comments panel is unchanged.
++
++## Build verification
+ 
+ - Application ID: `net.truehosting.ytproxy`
+ - Version name/code: `0.5` / `8`
+ - Minimum SDK: 9 (Android 2.3)
+ - Target SDK: 33
+-- Signing: same project debug certificate as the previous APK (not a release key)
+-
+-## Build and verification
+-
+-- Recompiled all app Java sources plus generated `R.java` using `javac -parameters -source 8 -target 8`.
+-- D8 ran with `--min-api 9`, using Android API 33 plus the supplied NanoHTTPD and Conscrypt dependencies.
+-- Replaced `classes.dex` in the previous clean unsigned APK, retaining all other package resources and native libraries.
+-- `apksigner verify --verbose --print-certs`: passed for v1/v2/v3; certificate SHA-256 matches previous delivery.
+-- `zipalign -c 4`: passed.
+-- `aapt dump badging`: package, version and SDK levels confirmed.
++- Java sources compiled with `javac -parameters -source 8 -target 8`.
++- D8 generated the updated DEX with `--min-api 9`, including NanoHTTPD and Conscrypt.
++- APK realigned with `zipalign`; `zipalign -c 4` passed.
++- `apksigner verify --verbose --print-certs` passed for v1, v2 and v3.
++- Signing certificate SHA-256: `d2266b12eed88f4b802eae536a3c203ffb85ac756876233b279c55e45635f527` (matches the prior APK).
++- `aapt dump badging` confirms package and SDK metadata.
+ 
+ ## Test limitation
+ 
+-No Android device/emulator was available for visual confirmation. Actual thumbnail retrieval/visibility and panel navigation still require testing in YouTube 15.33.34+.
++No Android device/emulator was available in this runtime. This is a renderer-data correction supported by the 15.33.34 APK inspection; actual rendering and tap navigation still need user/device confirmation.

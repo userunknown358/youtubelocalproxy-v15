@@ -1,0 +1,32 @@
+<entry xmlns='http://www.w3.org/2005/Atom'
+       xmlns:media='http://search.yahoo.com/mrss/'
+       xmlns:gd='http://schemas.google.com/g/2005'
+       xmlns:yt='http://gdata.youtube.com/schemas/2007'>
+    <id>{{baseUrl}}/feeds/api/videos/{{videoId}}</id>
+    <youTubeId id='{{videoId}}'>{{videoId}}</youTubeId>
+    <published>{{published}}</published>
+    <updated>{{published}}</updated>
+    <title type='text'>{{title}}</title>
+    <content type='text'>{{description}}</content>
+    <link rel='alternate' type='text/html' href='https://www.youtube.com/watch?v={{videoId}}'/>
+    <link rel='http://gdata.youtube.com/schemas/2007#video.related' type='application/atom+xml' href='{{baseUrl}}/feeds/api/videos/{{videoId}}/related'/>
+    <link rel='http://gdata.youtube.com/schemas/2007#uploader' type='application/atom+xml' href='{{baseUrl}}/feeds/api/users/{{channelId}}'/>
+    <author>
+        <name>{{author}}</name>
+        <uri>{{baseUrl}}/feeds/api/users/{{channelId}}</uri>
+        <yt:userId>{{channelId}}</yt:userId>
+    </author>
+    <gd:comments><gd:feedLink href='{{baseUrl}}/feeds/api/videos/{{videoId}}/comments' countHint='0'/></gd:comments>
+    <media:group>
+        <media:title type='plain'>{{title}}</media:title>
+        <media:content url='{{baseUrl}}/video/{{videoId}}' type='video/mp4' medium='video' expression='full' duration='{{lengthSeconds}}'/>
+        <media:thumbnail yt:name='poster' url='{{thumbnail}}' width='1280' height='720' time='00:00:00'/>
+        <media:thumbnail yt:name='hqdefault' url='{{thumbnail}}' width='1280' height='720' time='00:00:00'/>
+        <media:player url='https://www.youtube.com/watch?v={{videoId}}'/>
+        <media:description type='plain'>{{description}}</media:description>
+        <yt:duration seconds='{{lengthSeconds}}'/>
+        <yt:uploaded>{{published}}</yt:uploaded>
+        <yt:videoid id='{{videoId}}'>{{videoId}}</yt:videoid>
+    </media:group>
+    <yt:statistics viewCount='{{viewCount}}'/>
+</entry>

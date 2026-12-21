@@ -1,0 +1,106 @@
+--- a/app/src/main/java/com/viitube/proxy/YoutubeiResponses.java
++++ b/app/src/main/java/com/viitube/proxy/YoutubeiResponses.java
+@@ -2298,18 +2298,20 @@
+      * createCommentEndpoint}}} (the dialog's submit), picture = 3, placeholder = 4, and
+      * navigationEndpoint = 5, which when present is run on a tap instead of the dialog.
+      */
+-    private static byte[] commentSimplebox(String picture, String placeholder, byte[] tapEndpoint,
+-                                           boolean compact) {
++    /**
++     * The compact commentSimpleboxRenderer payload used for the watch-page teaser. Keeping the
++     * renderer as a single row gives the proxy a fixed hierarchy: small avatar + one-line text.
++     * The enclosing comments_header renderer is deliberately not used for 15.33.34+.
++     */
++    private static byte[] commentSimpleboxPayload(String picture, String placeholder,
++                                                   byte[] tapEndpoint, boolean compact) {
+         com.viitube.proxy.proto.ProtoWriter box = new com.viitube.proxy.proto.ProtoWriter();
+         if (compact) box.writeInt32(12, 2);
+-        // Tighten the collapsed comments teaser: a 14dp author avatar (was 20) reduces the
+-        // horizontal footprint beside the preview text while retaining the compact
+-        // renderer style and the surrounding section/divider layout.
+         int avatarSize = compact ? 14 : 24;
+         box.writeBytes(3, browseThumbnails(avatarOrDefault(picture), avatarSize, avatarSize).toByteArray());
+         box.writeBytes(4, formattedBytes(placeholder));
+         if (tapEndpoint != null) box.writeBytes(5, tapEndpoint);
+-        return rawField(93764576, box.toByteArray());
++        return box.toByteArray();
+     }
+ 
+     private static byte[] simplebox(String picture, String placeholder, String createParams,
+@@ -2382,16 +2384,10 @@
+     }
+ 
+     /**
+-     * Proxy-owned comments entry point for 15.33.34 and later. The old implementation sent the
+-     * app-specific comments_header renderer (awmn), which delegated the teaser's padding, height,
+-     * and child placement to comments_header.xml in each client APK. This version composes the
+-     * entry point from the normal item-section header and comment-thread renderers instead. Those
+-     * are ordinary InnerTube renderers, so the proxy determines the hierarchy and the content;
+-     * the app only paints the standard renderer primitives.
+-     *
+-     * The separate engagement panel remains proxy-built and is opened by the standard button's
+-     * showEngagementPanelEndpoint. The first comment is a compact preview; the panel receives the
+-     * complete first page and its continuation token.
++     * Proxy-owned comments entry point for 15.33.34 and later. The collapsed watch-page section
++     * is composed from a standard section header and a compact commentSimpleboxRenderer row; it
++     * does not use the APK's comments_header.xml, commentThreadRenderer, or a separate button.
++     * The row's navigation endpoint opens the proxy-generated comments panel.
+      */
+     private static AndroidFullNextProto.Root.Contents.SingleColumnWatchNextResults
+             .SingleColumnWatchNextResultsContents.Results.ResultsContents commentsEntryPoint(
+@@ -2428,42 +2424,26 @@
+                 sectionListOf(listEntry().addItemSectionRender(panelList)));
+         byte[] openPanel = showPanel(COMMENTS_PANEL_ID, panelBytes);
+ 
++        String photo;
++        String previewText;
+         if (!comments.isEmpty()) {
+-            // Limit the visible teaser independently of the full comment shown after opening the
+-            // panel. Keep the real ID so tapping the preview can still open its replies.
+-            InnertubeEndpoint.Comment preview = previewComment(comments.get(0));
+-            section.addContent(nextSectionContents().addCommentThread(
+-                    commentThread(preview, now, videoId)));
++            InnertubeEndpoint.Comment first = comments.get(0);
++            photo = first.avatar;
++            previewText = commentPreview(first.text);
++        } else {
++            photo = YouTubeAuth.signedIn() ? YouTubeAuth.accountPhoto() : "";
++            previewText = tr("Add a comment...");
+         }
+ 
+-        // A normal button renderer replaces the comments_header.xml tap target. Its endpoint
+-        // carries the panel itself, so the entry point works without the client's special layout.
+-        com.viitube.proxy.proto.ProtoWriter openButton = new com.viitube.proxy.proto.ProtoWriter();
+-        openButton.writeBytes(5, formattedBytes(tr("View all comments")));
+-        openButton.writeBytes(7, openPanel);
+-        openButton.writeBytes(9, openPanel);
+-        section.addContent(nextSectionContents().addRaw(BUTTON_RENDERER,
+-                new EncodedProtoMessage(openButton.toByteArray())));
++        // This is intentionally the only content row in the collapsed section. There is no
++        // author/time line, reply-count link, or separate "View all comments" button: tapping the
++        // compact avatar/text row itself opens the full proxy-owned comments panel.
++        section.addContent(nextSectionContents().addRaw(93764576,
++                new EncodedProtoMessage(commentSimpleboxPayload(photo, previewText, openPanel, true))));
+ 
+         return listEntry().addItemSectionRender(section);
+     }
+ 
+-    private static InnertubeEndpoint.Comment previewComment(InnertubeEndpoint.Comment source) {
+-        InnertubeEndpoint.Comment preview = new InnertubeEndpoint.Comment();
+-        preview.id = source.id;
+-        preview.author = source.author;
+-        preview.authorId = source.authorId;
+-        preview.avatar = source.avatar;
+-        preview.text = commentPreview(source.text);
+-        preview.published = source.published;
+-        preview.replyCount = source.replyCount;
+-        // Keep attachments in filename form in the teaser so a large image cannot dictate the
+-        // height of the collapsed entry. The full panel still observes render_comment_images.
+-        preview.imageFileName = source.imageFileName;
+-        preview.renderMedia = false;
+-        return preview;
+-    }
+-
+     private static String commentPreview(String text) {
+         String preview = text.replace('\n', ' ').trim();
+         int length = preview.codePointCount(0, preview.length());
