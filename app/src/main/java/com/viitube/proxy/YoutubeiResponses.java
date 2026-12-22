@@ -122,20 +122,67 @@ final class YoutubeiResponses {
                         .setChipCloud(new EncodedProtoMessage(both)));
     }
 
+    /** v86: a chip row for the video list being built (Subscriptions: All, Shorts); set per request. */
+    static final ThreadLocal<byte[]> EXTRA_CHIP_ROW = new ThreadLocal<byte[]>();
+    /** v86: the chip row of the first Search page (All, Shorts); null for none. */
+    static final ThreadLocal<byte[]> SEARCH_CHIP_ROW = new ThreadLocal<byte[]>();
+
+    /** Subscriptions chips: All, Shorts. */
+    static byte[] subscriptionsChipRow(boolean shortsSelected) {
+        com.viitube.proxy.proto.ProtoWriter bar = new com.viitube.proxy.proto.ProtoWriter();
+        bar.writeBytes(1, filterChip(tr("All"), "FEsubscriptions", "", !shortsSelected));
+        bar.writeBytes(1, filterChip(tr("Shorts"), "FEsubscriptions",
+                InnertubeEndpoint.SHORTS_BROWSE_PARAMS, shortsSelected));
+        return bar.toByteArray();
+    }
+
+    /** One chip whose tap is a searchEndpoint {1: query, 2: params}. */
+    private static byte[] searchChip(String label, String query, String params, boolean selected) {
+        com.viitube.proxy.proto.ProtoWriter search = new com.viitube.proxy.proto.ProtoWriter();
+        search.writeString(1, query);
+        if (params != null && !params.isEmpty()) search.writeString(2, params);
+        com.viitube.proxy.proto.ProtoWriter nav = new com.viitube.proxy.proto.ProtoWriter();
+        nav.writeBytes(48687709, search.toByteArray());
+        com.viitube.proxy.proto.ProtoWriter style = new com.viitube.proxy.proto.ProtoWriter();
+        style.writeInt32(1, CHIP_STYLE_HOME_FILTER);
+        com.viitube.proxy.proto.ProtoWriter chip = new com.viitube.proxy.proto.ProtoWriter();
+        chip.writeBytes(1, style.toByteArray());
+        chip.writeBytes(2, formattedBytes(label));
+        chip.writeBytes(3, nav.toByteArray());
+        chip.writeBool(4, selected);
+        return rawField(CHIP_CLOUD_CHIP, chip.toByteArray());
+    }
+
+    /** Search chips: All, Shorts (the cloud message with the single-row flag). */
+    static byte[] searchChipRow(String query, boolean shortsSelected) {
+        com.viitube.proxy.proto.ProtoWriter cloud = new com.viitube.proxy.proto.ProtoWriter();
+        cloud.writeBytes(1, searchChip(tr("All"), query, "", !shortsSelected));
+        cloud.writeBytes(1, searchChip(tr("Shorts"), query, InnertubeEndpoint.SHORTS_SEARCH_PARAMS, shortsSelected));
+        cloud.writeBool(5, true);
+        return cloud.toByteArray();
+    }
+
     /** The chip the Home page being built shows as selected: its token, "" for All. */
     static final ThreadLocal<String> ACTIVE_CHIP = new ThreadLocal<String>();
 
     /**
      * The Home chips YouTube gave for this account/visitor, as chipCloudRenderer chips (field 1).
      */
+    static final String[] DEFAULT_HOME_CHIPS = {"Music", "Gaming", "News", "Sports", "Live", "Comedy", "Entertainment"};
+
     private static byte[] homeChipCloud() {
         List<String[]> chips = InnertubeEndpoint.homeChips();
         String active = ACTIVE_CHIP.get() == null ? "" : ACTIVE_CHIP.get();
         com.viitube.proxy.proto.ProtoWriter bar = new com.viitube.proxy.proto.ProtoWriter();
         bar.writeBytes(1, filterChip("All", "FEwhat_to_watch", "", active.isEmpty()));
-        // Test build: says so on screen when YouTube gave the proxy no chips.
+        // v85: YouTube gave the proxy no chips (e.g. no watch history): the broad default
+        // categories instead. A tap loads that category's popular videos (see YoutubeiEndpoint).
         if (chips.isEmpty()) {
-            bar.writeBytes(1, filterChip("No topics from YouTube", "FEwhat_to_watch", "", false));
+            for (String name : DEFAULT_HOME_CHIPS) {
+                bar.writeBytes(1, filterChip(tr(name), "FEwhat_to_watch",
+                        InnertubeEndpoint.CHIP_PARAMS + InnertubeEndpoint.CATEGORY_CHIP + name,
+                        active.equals(InnertubeEndpoint.CATEGORY_CHIP + name)));
+            }
         }
         for (String[] chip : chips) {
             bar.writeBytes(1, filterChip(chip[0], "FEwhat_to_watch",
@@ -297,7 +344,8 @@ final class YoutubeiResponses {
      * reelPlayerOverlayRenderer as 15.33 reads it: 1 likeButton, 2 title, 3 header {150475697:
      * 1 title, 2 timestamp, 4 channel, 5 thumbnail}, 8 viewCommentsButton, 9 shareButton.
      */
-    static byte[] reelOverlay(InnertubeEndpoint.WatchPage page, String videoId) {
+    static byte[] reelOverlay(InnertubeEndpoint.WatchPage page, String videoId,
+            List<InnertubeEndpoint.Comment> loadedComments) {
         InnertubeEndpoint.Video video = page.video;
         ProtoWriter target = new ProtoWriter();
         target.writeString(1, videoId);
@@ -315,6 +363,15 @@ final class YoutubeiResponses {
         String count = likes >= 1000000 ? likes / 100000 / 10.0 + "M"
                 : likes >= 1000 ? likes / 100 / 10.0 + "K" : String.valueOf(likes);
         like.writeBytes(4, reelText(count));
+
+        if (AppVersion.current().hasShortsPivot()) {
+            // LikeButtonRenderer 13 = likesAllowed (without it both thumbs are greyed out),
+            // 15 = serviceEndpoints (like, dislike, remove).
+            like.writeInt32(13, 1);
+            for (int status : new int[]{LikeProto.LIKE, LikeProto.DISLIKE, LikeProto.INDIFFERENT}) {
+                like.writeBytes(15, new LikeProto.Endpoint(status, videoId).toByteArray());
+            }
+        }
 
         ProtoWriter picture = new ProtoWriter();
         picture.writeString(1, avatarOrDefault(page.ownerAvatar.isEmpty()
@@ -336,6 +393,11 @@ final class YoutubeiResponses {
         overlay.writeBytes(1, rawField(60091038, like.toByteArray()));
         overlay.writeBytes(2, reelText(video.title));
         overlay.writeBytes(3, rawField(150475697, header.toByteArray()));
+        if (AppVersion.current().hasShortsPivot()) {
+            addModernReelFields(overlay, page, videoId, thumbnail.toByteArray(),
+                    reelCommentsCommand(videoId, loadedComments));
+            return overlay.toByteArray();
+        }
         overlay.writeBytes(8, rawField(BUTTON_RENDERER, tracked(new AndroidFullNextProto.ButtonRenderer()
                 .setText(nextRuns(tr("Comments")))
                 .setIcon(new AndroidFullNextProto.IconContainer().setIconType(ICON_COMMENT))
@@ -345,6 +407,102 @@ final class YoutubeiResponses {
                 .setIcon(new AndroidFullNextProto.IconContainer().setIconType(ICON_SHARE))
                 .toByteArray(), "share")));
         return overlay.toByteArray();
+    }
+
+    /** SubscribeButtonRendererOuterClass.subscribeButtonRenderer of 17.03.38 (0x34da2d9). */
+    private static final int REEL_SUBSCRIBE_RENDERER = 55419609;
+    /** ReelPlayerOverlayRendererOuterClass.pivotButtonRenderer of 17.03.38 (0x127681ca). */
+    private static final int REEL_PIVOT_RENDERER = 309756362;
+
+    /**
+     * The 16.01+ Shorts screen (screenshot 84932), field numbers read from the 17.03.38 dex
+     * (reelPlayerOverlayRenderer = Lajri, binders Lgqw.f / Lgqw.r / Lgqw.v):
+     * 11 subscribeButtonRenderer (footer Subscribe button, Lgzw.m), 13 comments button (the count is
+     * its text), 18 enum 3 = the dislike button is drawn (Laddw.bB: 3 -> 4), 19 share button, 22 pivot
+     * button (the sound thumbnail at the bottom right), 23 {1 = 1} puts the "..." menu on top of the
+     * column (Laddw.bC: 1 -> 2, Lgqw.r), 25 = the camera button at the top right (field 32 would be
+     * the search button instead). The 15.33 layout (comments = 8, share = 9) is not used here:
+     * 8 and 9 are other renderers in these apps.
+     */
+    private static void addModernReelFields(ProtoWriter overlay, InnertubeEndpoint.WatchPage page,
+            String videoId, byte[] thumbnailBytes, byte[] commentsCommand) {
+        InnertubeEndpoint.Video video = page.video;
+        String channelId = video.channelId;
+        if (channelId != null && !channelId.isEmpty() && !ownChannel(channelId)) {
+            // Renderer field 35 {1 = not subscribed {3 = colour}}: 53 = THEME_ATTRIBUTE_MEDIUM_RED_ALPHA90
+            // (Lgqw.h picks the theme with the #CC0000 background). Without it the button is grey.
+            // Nothing is set for the subscribed state (field 2), which stays grey.
+            ProtoWriter colour = new ProtoWriter();
+            colour.writeInt32(3, 53);
+            ProtoWriter style = new ProtoWriter();
+            style.writeBytes(1, colour.toByteArray());
+            ProtoWriter red = new ProtoWriter();
+            red.writeRawBytes(nextSubscribeButton(channelId, "", true).toByteArray());
+            red.writeBytes(35, style.toByteArray());
+            overlay.writeBytes(11, rawField(REEL_SUBSCRIBE_RENDERER, red.toByteArray()));
+        }
+        // 12 = overlay layout style. Absent/0 = 10 = the 15.x bottom bar (like, dislike, comments, share in a
+        // row; screenshot 85023). Lgqw.o: style = enum + 1, so enum 11 = style 12 = the right-hand column.
+        overlay.writeInt32(12, 11);
+        // The "..." button is drawn only with a menu (field 4); its tap also wants field 6 set.
+        overlay.writeBytes(4, videoMenu(videoId, video.title));
+        overlay.writeBytes(6, new byte[0]);
+        String comments = page.commentCount == null || page.commentCount.isEmpty()
+                ? tr("Comments") : page.commentCount;
+        overlay.writeBytes(13, rawField(BUTTON_RENDERER, tracked(new AndroidFullNextProto.ButtonRenderer()
+                .setText(nextRuns(comments))
+                .setIcon(new AndroidFullNextProto.IconContainer().setIconType(ICON_COMMENT))
+                .toByteArray(), "comments", commentsCommand)));
+        overlay.writeInt32(18, 3);
+        AndroidFullNextProto.ButtonEndpoint share = shareEndpoint(videoId, video.title);
+        overlay.writeBytes(19, rawField(BUTTON_RENDERER, tracked(new AndroidFullNextProto.ButtonRenderer()
+                .setText(nextRuns(tr("Share")))
+                .setIcon(new AndroidFullNextProto.IconContainer().setIconType(ICON_SHARE))
+                .setServiceEndpoint(share).setNavigationEndpoint(share)
+                .toByteArray(), "share")));
+        ProtoWriter pivot = new ProtoWriter();
+        pivot.writeBytes(1, thumbnailBytes);
+        pivot.writeString(3, "reel-pivot");
+        overlay.writeBytes(22, rawField(REEL_PIVOT_RENDERER, pivot.toByteArray()));
+        ProtoWriter style = new ProtoWriter();
+        style.writeInt32(1, 1);
+        overlay.writeBytes(23, style.toByteArray());
+        overlay.writeBytes(25, rawField(BUTTON_RENDERER, tracked(new AndroidFullNextProto.ButtonRenderer()
+                .toByteArray(), "camera")));
+    }
+
+    /** The watch page's comments panel, as a showEngagementPanelEndpoint. */
+    private static byte[] reelCommentsCommand(String videoId,
+            List<InnertubeEndpoint.Comment> comments) {
+        AndroidFullNextProto.Root.Contents.SingleColumnWatchNextResults
+                .SingleColumnWatchNextResultsContents.Results.ResultsContents.ItemSectionRenderer list =
+                nextSection().setSectionHeader(commentsHeader(videoId, false));
+        long now = System.currentTimeMillis();
+        for (InnertubeEndpoint.Comment comment : comments) {
+            list.addContent(nextSectionContents().addCommentThread(commentThread(comment, now, videoId)));
+        }
+        // v84: the Shorts screen (ReelWatchActivity) forwards showEngagementPanelEndpoint to
+        // WatchWhileActivity with a CLEAR_TOP launch, which closes the Short. Its own command is
+        // showReelsCommentsOverlayCommand: oneof field 1 = a renderer container (Lajst, empty
+        // message) carrying sectionListRenderer; the client shows that list in its in-Shorts overlay.
+        ProtoWriter container = new ProtoWriter();
+        container.writeBytes(PANEL_SECTION_LIST, sectionListOf(listEntry().addItemSectionRender(list)));
+        ProtoWriter command = new ProtoWriter();
+        command.writeBytes(1, container.toByteArray());
+        return rawField(REEL_COMMENTS_OVERLAY_COMMAND, command.toByteArray());
+    }
+
+    /** ShowReelsCommentsOverlayCommandOuterClass.showReelsCommentsOverlayCommand of 17.03.38. */
+    private static final int REEL_COMMENTS_OVERLAY_COMMAND = 206635851;
+
+    /** A button with its command in field 19, the one the Shorts column's tap reads. */
+    private static byte[] tracked(byte[] button, String name, byte[] command) {
+        ProtoWriter extra = new ProtoWriter();
+        extra.writeBytes(19, command);
+        byte[] bytes = extra.toByteArray();
+        byte[] joined = java.util.Arrays.copyOf(button, button.length + bytes.length);
+        System.arraycopy(bytes, 0, joined, button.length, bytes.length);
+        return tracked(joined, name);
     }
 
     /** buttonRenderer 13 = trackingParams; the Shorts overlay crashes (ujl.<init>) without it. */
@@ -820,7 +978,7 @@ final class YoutubeiResponses {
         // is a style enum. Value 5 selects layout video_with_context_full_bleed_isolated (no 16dp
         // margin/padding around the thumbnail); 6 = compact row, 7 = compact row, 9 = half bleed,
         // anything else or absent = the inset video_with_context layout. Home/feed cards and the watch
-        // page's Up next/related cards ask for it; search results keep the default layout. (The earlier fields 20
+        // page's Up next/related cards ask for it, and so do search results. (The earlier fields 20
         // and 22 were guesses: field 20 is the title-like text message there, 22 does not exist.)
         // 15.33.34 has the same selector (Lnid.b reads Lbhtm field 26 hasbit 0x2000000, Lbhtp.a maps
         // raw 5 -> 6 -> -1 = 5 -> marker Lnhu = video_with_context_full_bleed_isolated), so 15.33+ asks too.
@@ -898,6 +1056,79 @@ final class YoutubeiResponses {
             }
         }
         return content;
+    }
+
+    private static final int REEL_SHELF_RENDERER = 187049775;
+    private static final int REEL_ITEM_RENDERER = 158884182;
+    private static final int ICON_SHORTS_RED = 773;      // ic_youtube_shorts_24
+    private static final int REEL_STYLE_SHORTS_VIDEO = 9; // wire value; 11 is the full-width channel card
+    private static final int SHORTS_SHELF_SIZE = 10;
+    private static final float SHORTS_WIDTH_PORTRAIT = 0.41f;
+    private static final float SHORTS_WIDTH_LANDSCAPE = 0.23f;
+    private static final float SHORTS_ASPECT = 9f / 16f;
+
+    /** 16.01+ with the setting on (default). */
+    static boolean shortsShelfEnabled() {
+        Config config = Config.peek();
+        return AppVersion.current().hasShortsPivot()
+                && (config == null || config.getBool("shorts_shelf", true));
+    }
+
+    /** The Home feed: the first video, the Shorts shelf, then the rest. */
+    private static VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
+            .ContentEntry.ContentData.ContentActualData withShortsShelf(
+            VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
+                    .ContentEntry.ContentData.ContentActualData first,
+            VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
+                    .ContentEntry.ContentData.ContentActualData rest) {
+        String chip = ACTIVE_CHIP.get();
+        if (shortsShelfEnabled() && (chip == null || chip.isEmpty())) {
+            byte[] shelf = shortsShelf(InnertubeEndpoint.recentShorts(Config.peek()));
+            if (shelf != null) {
+                first.addSection(new VideoListProto.ItemSectionRenderer()
+                        .addRawField(1, rawField(REEL_SHELF_RENDERER, shelf)));
+            }
+        }
+        for (int i = 0; i < rest.getSectionCount(); i++) first.addSection(rest.getSection(i));
+        return first;
+    }
+
+    /** reelShelfRenderer: 1 title, 3 items, 8 icon, 9 "beta"; null without Shorts. */
+    private static byte[] shortsShelf(List<InnertubeEndpoint.Video> videos) {
+        if (videos.isEmpty()) return null;
+        ProtoWriter shelf = new ProtoWriter();
+        shelf.writeBytes(1, reelText("Shorts"));
+        for (int i = 0; i < videos.size() && i < SHORTS_SHELF_SIZE; i++) {
+            InnertubeEndpoint.Video video = videos.get(i);
+            ProtoWriter item = new ProtoWriter();
+            item.writeBytes(2, reelText(video.title));
+            ProtoWriter thumbnail = new ProtoWriter();
+            thumbnail.writeBytes(1, YoutubeiEndpoint.thumbnail(hqThumbnail(video.id), 480, 360));
+            item.writeBytes(4, thumbnail.toByteArray());
+            long views = parseCount(video.views);
+            // Field 3 is the line under the title, inside the card (20 is the corner tag).
+            if (views > 0) item.writeBytes(3, reelText(shortCount(views, "views")));
+            ProtoWriter reel = new ProtoWriter();
+            reel.writeString(1, video.id);
+            reel.writeInt32(12, 2);
+            reel.writeString(13, "reel:" + video.id);
+            item.writeBytes(8, rawField(139608561, reel.toByteArray()));
+            item.writeBytes(9, videoMenu(video.id, video.title));
+            item.writeInt32(14, REEL_STYLE_SHORTS_VIDEO);
+            shelf.writeBytes(3, rawField(REEL_ITEM_RENDERER, item.toByteArray()));
+        }
+        ProtoWriter icon = new ProtoWriter();
+        icon.writeInt32(1, ICON_SHORTS_RED);
+        shelf.writeBytes(8, icon.toByteArray());
+        shelf.writeBytes(9, reelText("beta"));
+        // Field 7, card size: 1 and 2 are the width as a share of the screen (portrait,
+        // landscape), 3 is width/height. Without it the app uses 0.26 and 0.6.
+        ProtoWriter size = new ProtoWriter();
+        size.writeFixed32(1, Float.floatToIntBits(SHORTS_WIDTH_PORTRAIT));
+        size.writeFixed32(2, Float.floatToIntBits(SHORTS_WIDTH_LANDSCAPE));
+        size.writeFixed32(3, Float.floatToIntBits(SHORTS_ASPECT));
+        shelf.writeBytes(7, size.toByteArray());
+        return shelf.toByteArray();
     }
 
     private static byte[] finishBrowse(VideoListProto.Root root,
@@ -983,7 +1214,11 @@ final class YoutubeiResponses {
         if (clientMajorVersion >= PIVOT_BAR_VERSION) {
             boolean feedCards = AppVersion.current().hasWideVideoCards();
             VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs homeTab =
-                    tab("FEwhat_to_watch", "Home", true, 0, videoSections(home, now, feedCards, avatars));
+                    tab("FEwhat_to_watch", "Home", true, 0,
+                            withShortsShelf(videoSections(home.subList(0, Math.min(1, home.size())),
+                                    now, feedCards, avatars),
+                                    videoSections(home.subList(Math.min(1, home.size()), home.size()),
+                                            now, feedCards, avatars)));
             if (AppVersion.current().atLeast(15, 33)) {
                 addChipRow(homeTab, homeChipCloud());
             }
@@ -1234,7 +1469,9 @@ final class YoutubeiResponses {
      * the row says so (compactLinkRenderer field 17); without it they flip to plain black.
      */
     private static VideoListProto.AccountTabLink tintIcon(VideoListProto.AccountTabLink link) {
-        if (AppVersion.current().hasModernLayoutFamily()) link.setTintIcon(true);
+        // compactLinkRenderer field 17. Without it the app can draw its outline icons raw (black),
+        // so it is sent on every version rather than only 16.01+.
+        link.setTintIcon(true);
         return link;
     }
 
@@ -2048,6 +2285,8 @@ final class YoutubeiResponses {
         VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
                 .ContentEntry.ContentData data = tab.getTabRender(0).getContentsEntry(0).getContentArray(0);
         if (bar != null) data.setSubMenu(bar);
+        byte[] extraChips = EXTRA_CHIP_ROW.get();
+        if (extraChips != null) addChipRow(tab, extraChips);
         if (sectionHeader != null && data.getCCount() > 0 && data.getC(0).getSectionCount() > 0) {
             data.getC(0).getSection(0).setHeader(sectionHeader);
         }
@@ -2861,6 +3100,35 @@ final class YoutubeiResponses {
         return renderer;
     }
 
+    /** 14.38+: a playlist on the same wide card as a video; tapping it browses VL<id>. */
+    private static VideoListProto.VideoWithContextRenderer widePlaylistCard(
+            InnertubeEndpoint.SearchPlaylist playlist) {
+        String url = PROXY_BASE + "playlist_thumb?v=" + encode(playlist.firstVideoId)
+                + "&u=" + encode(playlist.thumbnail) + "&n=" + encode(playlist.count);
+        String byline = playlist.author;
+        if (!playlist.count.isEmpty()) {
+            byline += (byline.isEmpty() ? "" : " \u00B7 ") + playlist.count + " videos";
+        }
+        VideoListProto.VideoWithContextRenderer card = new VideoListProto.VideoWithContextRenderer()
+                .setTitle(browseRuns(playlist.title))
+                .setByline(browseRuns(byline))
+                .setThumbnail(new VideoListProto.Thumbnails().addThumb(
+                        new VideoListProto.Thumbnails.Thumbnail().setUrl(url).setWidth(960).setHeight(540)));
+        // Field 7 is the card's navigation endpoint: a browse here, not the video's watch.
+        card.addRawField(7, browseNavigation("VL" + playlist.id, null, null).toByteArray());
+        // Edge to edge like the Home cards (field 26, style 5; see wideCard).
+        if (AppVersion.current().atLeast(15, 33)) card.addRawField(26, new byte[] {0x08, 0x05});
+        return card;
+    }
+
+    private static String encode(String value) {
+        try {
+            return java.net.URLEncoder.encode(value, "UTF-8");
+        } catch (java.io.UnsupportedEncodingException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** The playlist cards; tapping one opens the playlist with browse VL<id>. */
     private static AndroidSearchProto.PlaylistRenderer searchPlaylist(InnertubeEndpoint.SearchPlaylist playlist) {
         String thumbnail = !playlist.firstVideoId.isEmpty() ? hqThumbnail(playlist.firstVideoId)
@@ -2933,20 +3201,30 @@ final class YoutubeiResponses {
             section.addContent(searchItem().addChannel(searchChannel(channel)));
         }
         for (InnertubeEndpoint.SearchPlaylist playlist : playlists) {
-            section.addContent(searchItem().addPlaylist(searchPlaylist(playlist)));
+            if (AppVersion.current().hasWideVideoCards()) {
+                section.addContent(searchItem().addRaw(FEED_VIDEO_RENDERER,
+                        new EncodedProtoMessage(widePlaylistCard(playlist).toByteArray())));
+            } else {
+                section.addContent(searchItem().addPlaylist(searchPlaylist(playlist)));
+            }
         }
         for (InnertubeEndpoint.Video video : videos) {
             if (AppVersion.current().hasWideVideoCards()) {
                 section.addContent(searchItem().addRaw(FEED_VIDEO_RENDERER,
-                        new EncodedProtoMessage(wideCardBytes(video, false, now, false))));
+                        new EncodedProtoMessage(wideCardBytes(video, false, now, true))));
             } else {
                 section.addContent(searchItem().addVideo(searchVideo(video, now)));
             }
         }
         AndroidSearchProto.Root.Contents.SearchResults results =
-                new AndroidSearchProto.Root.Contents.SearchResults().addContent(
-                        new AndroidSearchProto.Root.Contents.SearchResults.SearchResultsContents()
-                                .addSection(section));
+                new AndroidSearchProto.Root.Contents.SearchResults();
+        byte[] searchChips = SEARCH_CHIP_ROW.get();
+        if (searchChips != null) {
+            results.addContent(new AndroidSearchProto.Root.Contents.SearchResults.SearchResultsContents()
+                    .setChipCloud(new EncodedProtoMessage(searchChips)));
+        }
+        results.addContent(new AndroidSearchProto.Root.Contents.SearchResults.SearchResultsContents()
+                .addSection(section));
         if (continuationToken != null && !continuationToken.isEmpty()) {
             results.addContinuation(searchContinuations(continuationToken));
         }
@@ -3789,7 +4067,7 @@ final class YoutubeiResponses {
      * relatedChipCommand 189079648: {1: {60487319: {1: continuation}}} loads other videos,
      * {3: true} puts the first list back.
      */
-    private static com.viitube.proxy.proto.ProtoMessage relatedChipHeader(List<String[]> chips) {
+    private static com.viitube.proxy.proto.ProtoMessage relatedChipHeader(List<String[]> chips, String videoId) {
         com.viitube.proxy.proto.ProtoWriter cloud = new com.viitube.proxy.proto.ProtoWriter();
         com.viitube.proxy.proto.ProtoWriter reset = new com.viitube.proxy.proto.ProtoWriter();
         reset.writeBool(3, true);
@@ -3800,6 +4078,10 @@ final class YoutubeiResponses {
             token.writeBytes(1, utf8(InnertubeEndpoint.RELATED_CHIP + chip[1]));
             cloud.writeBytes(1, relatedChip(chip[0], rawField(1, rawField(60487319, token.toByteArray())), false));
         }
+        // v86: the Shorts chip (related videos of at most a minute); the token carries the video.
+        com.viitube.proxy.proto.ProtoWriter shortsToken = new com.viitube.proxy.proto.ProtoWriter();
+        shortsToken.writeBytes(1, utf8(InnertubeEndpoint.RELATED_CHIP + "shorts:" + videoId));
+        cloud.writeBytes(1, relatedChip(tr("Shorts"), rawField(1, rawField(60487319, shortsToken.toByteArray())), false));
         cloud.writeBool(5, true);
         return new EncodedProtoMessage(rawField(188360221,
                 rawField(1, rawField(90823135, cloud.toByteArray()))));
@@ -4155,12 +4437,11 @@ final class YoutubeiResponses {
         if (clientMajorVersion >= AUTOPLAY_SWITCH_VERSION
                 && !AppVersion.current().hasModernLayoutFamily() && !page.related.isEmpty()) {
             results.addContent(listEntry().addShelf(relatedShelf(page.related, now)));
-        } else if (AppVersion.current().atLeast(15, 33) && !page.related.isEmpty()
-                && !InnertubeEndpoint.relatedChips(page.video.id).isEmpty()) {
+        } else if (AppVersion.current().atLeast(15, 33) && !page.related.isEmpty()) {
             // The app's related chip bar needs a shelf with a header over a vertical list.
             results.addContent(listEntry().addShelf(new AndroidFullNextProto.ShelfRenderer()
                     .setContent(relatedItems(page.related, now))
-                    .setHeader(relatedChipHeader(InnertubeEndpoint.relatedChips(page.video.id)))));
+                    .setHeader(relatedChipHeader(InnertubeEndpoint.relatedChips(page.video.id), page.video.id))));
         } else if (!page.related.isEmpty()) {
             results.addContent(listEntry().addItemSectionRender(relatedSection(page.related, now)));
         }
@@ -4815,6 +5096,13 @@ final class YoutubeiResponses {
     /** The subscribe button; the 2017 apps read the subscriber count out of it. */
     private static AndroidFullNextProto.AuthorRendererData.SubscribeButtonData.SubContents
             nextSubscribeButton(String channelId, String subscribers) {
+        return nextSubscribeButton(channelId, subscribers, false);
+    }
+
+    /** {@code plainLabels}: no red colour on the labels (the Shorts button is a red box itself). */
+    private static AndroidFullNextProto.AuthorRendererData.SubscribeButtonData.SubContents
+            nextSubscribeButton(String channelId, String subscribers, boolean plainLabels) {
+        final boolean red = !plainLabels && AppVersion.current().hasNativeDownload();
         AndroidFullNextProto.AuthorRendererData.SubscribeButtonData.SubContents subscribe =
                 new AndroidFullNextProto.AuthorRendererData.SubscribeButtonData.SubContents()
                         .setChannelId(channelId)
@@ -4823,10 +5111,10 @@ final class YoutubeiResponses {
                         // label for style 0 and none for style 1; the icon message (field 17) is left out.
                         .setInt6(AppVersion.current().hasNativeDownload() ? 1 : 0).setInt8(0)
                         // 15.33.34 draws the label as sent, so "SUBSCRIBE" goes out red there.
-                        .setSubscribeButton(AppVersion.current().hasNativeDownload()
+                        .setSubscribeButton(red
                                 ? nextRunsBoldRed("SUBSCRIBE") : nextRunsBold("SUBSCRIBE"))
                         .setSubscribedLabel(nextRunsBold("SUBSCRIBED"))
-                        .setSubscribeLabel(AppVersion.current().hasNativeDownload()
+                        .setSubscribeLabel(red
                                 ? nextRunsBoldRed("SUBSCRIBE") : nextRunsBold("SUBSCRIBE"))
                         .setUnsubscribeLabel(nextRunsBold("UNSUBSCRIBE"))
                         .addAction(new AndroidFullNextProto.AuthorRendererData.SubscribeButtonData.SubContents

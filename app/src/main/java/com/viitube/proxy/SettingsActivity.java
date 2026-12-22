@@ -210,6 +210,7 @@ public class SettingsActivity extends Activity {
     private CheckBox preload;
     private CheckBox newLayout;
     private CheckBox swapShorts;
+    private CheckBox shortsShelf;
     private CheckBox headerCreate;
     private CheckBox pivotCreate;
     private Spinner createLabel, createIcon, createDest, commentsHeader, descHeader;
@@ -708,6 +709,11 @@ public class SettingsActivity extends Activity {
         pivotCreate.setChecked(config.getBool("pivot_create", false));
         option(screen, null, pivotCreate, "15.33.34, signed in: puts a + button in the bottom bar and removes the create icon from the top bar. Restart YouTube twice after changing it.");
 
+        shortsShelf = new CheckBox(this);
+        shortsShelf.setText("Shorts shelf on Home");
+        shortsShelf.setChecked(config.getBool("shorts_shelf", true));
+        option(screen, null, shortsShelf, "16.01 and newer: a row of Shorts under the first video on Home. Pull to refresh Home after changing it.");
+
         headerCreate = new CheckBox(this);
         headerCreate.setText("Enable create button on header");
         headerCreate.setChecked(config.getBool("header_create", false));
@@ -784,6 +790,7 @@ public class SettingsActivity extends Activity {
         if (LAYOUT.equals(category)) {
             config.setBool("new_layout", newLayout.isChecked());
             config.setBool("swap_shorts_explore", swapShorts.isChecked());
+            config.setBool("shorts_shelf", shortsShelf.isChecked());
             config.setBool("header_create", headerCreate.isChecked());
             config.setBool("pivot_create", pivotCreate.isChecked());
             config.setString("create_label", CREATE_LABEL_VALUES[createLabel.getSelectedItemPosition()]);

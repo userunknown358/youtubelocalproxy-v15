@@ -1,3 +1,105 @@
+### v86: Shorts chip on Subscriptions, Search and the watch page (2026-12-22; `YoutubeLocalProxy-v86.apk`, NOT device-tested)
+- Subscriptions (15.33+ wide-card clients): chip row All / Shorts above the list (`YoutubeiResponses.EXTRA_CHIP_ROW`, read by the 8-arg `videoList`; `subscriptionsChipRow`). Shorts = browse params `vtpshorts` (`InnertubeEndpoint.SHORTS_BROWSE_PARAMS`); the handler keeps the feed videos of at most 60 s (`InnertubeEndpoint.onlyShorts`, `SHORTS_MAX_SECONDS`).
+- Search (15.33+ wide-card clients, first page only): chip row All / Shorts as a list entry 90823135 (chipCloudRenderer) before the results (`AndroidSearchProto...SearchResultsContents.setChipCloud`, `SEARCH_CHIP_ROW`, `searchChipRow`). Chip tap = searchEndpoint (48687709) {1 query, 2 params}; Shorts params = base64 "vtshorts" (`SHORTS_SEARCH_PARAMS`), found by scanning the request body like the History search marker. Shorts search = results of `query + " #shorts"` filtered to <= 60 s, no channels/playlists; the continuation token carries the filter as query prefix `vtshorts:`. Cache keys have `_shorts` / `_chips`.
+- Watch page (15.33+): the related chip header is now always drawn (it needed YouTube chips before) and has a Shorts chip last. Token `vtprc:shorts:<videoId>`; `next()` answers with that video's related list reduced to <= 60 s, else the recent Shorts. `relatedChipHeader(chips, videoId)`.
+- Unverified: on a device. Open risks: (1) whether the search results list draws a chipCloud entry and sends the chip's searchEndpoint params as for History (the History marker route is the only precedent); (2) the 60 s limit hides Shorts of 1-3 min; (3) few Subscriptions videos may pass the filter; (4) the always-on related header changes the watch page layout on 15.33+ even without YouTube chips.
+- versionCode 56 / 0.5.48.
+
+### v85: default Home chips when YouTube gives none (2026-12-22; `YoutubeLocalProxy-v85.apk`, NOT device-tested)
+- Request: instead of the test chip "No topics from YouTube", show YouTube's typical default chips.
+- `YoutubeiResponses.homeChipCloud`: when `InnertubeEndpoint.homeChips()` is empty, after "All" it adds Music, Gaming, News, Sports, Live, Comedy, Entertainment (`DEFAULT_HOME_CHIPS`, labels through `tr`). Tap params = `vtpchip:cat:<Name>` (`InnertubeEndpoint.CATEGORY_CHIP`).
+- `YoutubeiEndpoint` (Home chip tap): a token starting `cat:` loads `popular(gl, <Name>, 30)` (the category's popular videos, same source as the Explore categories) instead of a YouTube continuation; the chip row stays and that chip is selected (`ACTIVE_CHIP` = `cat:<Name>`).
+- Not done: "Explore / New to you" and subscription-derived chips (the other chips in the request) - no data source for them without YouTube's own chips. Real YouTube chips still win when present.
+- Unverified: on a device; that "Live"/"Sports" give sensible results as search terms in `popularVideos`.
+- versionCode 55 / 0.5.47. Build: `bash tools/build_nogradle.sh`.
+
+### v84: comments on a Short no longer close it (2026-12-22; `YoutubeLocalProxy-v84.apk`, NOT device-tested)
+- Cause (device log 22_12-12-33-33_950.log + 17.03.38 dex): `ReelWatchActivity` runs its commands through `Lfoz` ("Command not supported when delegating to WWA"), which for a fixed set of command classes (`Ldwb.yn`, 343 classes) starts `WatchWhileActivity` with `Leek.d` = MAIN/LAUNCHER, flags 0x14000000 (NEW_TASK|CLEAR_TOP) and extra `navigation_endpoint`. CLEAR_TOP finishes the Shorts activity. The set contains `showEngagementPanelEndpoint` (138681778, what v76+ sent for Comments) and `shareEndpoint` (85383280) / `shareEntityEndpoint`.
+- Fix (`YoutubeiResponses.reelCommentsCommand`): the Comments button (buttonRenderer field 19) now sends `showReelsCommentsOverlayCommand` (206635851) instead. Layout read from the dex info string and the handler `Lgjo`: oneof field 1 = `Lajst` (empty renderer container) carrying extension `sectionListRenderer` (49399797); the handler reads it and shows it in the in-Shorts comments overlay (`REEL_COMMENT_VIEW_TAG`). Contents = the same section list as before (comments header + comment threads).
+- Unverified: on a device. The overlay may draw its own title/count header or ignore the section header; no comment paging; field 2 of the command (also `Lajst`) is unused.
+- STILL OPEN: Share. `shareEndpoint` is in the delegate set, so Share still hands off to `WatchWhileActivity` and closes the Short. No in-Shorts share command found yet; a proxy-only fix may not exist (alternative: client patch, which is off limits for this work).
+- versionCode 54 / 0.5.46. Built with `tools/build_nogradle.sh` (run with bash, not sh; script now sets versionCode 54 / 0.5.46 and output v84); apksigner v1-v3 verify ok, zipalign ok, 14 assets entries.
+
+### v83: red Subscribe button on Shorts (2026-12-22; `YoutubeLocalProxy-v83.apk`, NOT device-tested)
+- Cause (17.03.38 `Lgqw.h`): the Shorts button's background comes from renderer field 35 (`Lakia`); absent = `ReelPlayerSubscribeButtonTheme` (white 30%, grey).
+- Fix (`YoutubeiResponses.addModernReelFields`): field 35 {1 {3: 53}} = `Treatment1B` (#CC0000) while not subscribed; subscribed stays grey. Includes v82 (tap to pause).
+- Unverified: on a device; 16.x clients (numbers read from 17.03.38).
+
+### v82: tap on a Short pauses instead of skipping (2026-12-22; `YoutubeLocalProxy-v82.apk`, NOT device-tested)
+- Cause (17.03.38 dex): `grs.onTouchEvent` / `Lgqy.c`: a tap is previous/next video unless hot config `Lagix.u.i` is set AND the overlay style is 5/7/9/12 (we send 12) or `Lgrs.o`. The proxy sent an empty hot config.
+- Fix (`YoutubeiEndpoint`): hot config = Lagix {210561608: {23: true}}, hot hash `shorts-tap-pause-1`, for major >= 16; in `/config` and appended as responseContext.globalConfigGroup (16: {1 cold, 3 hot, 4 hot hash, 5 cold hash}) to the `guide` and `reel/reel_item_watch` answers. Change the hash whenever the hot config changes.
+- Unverified: on a device; that the client applies the config from these answers; field numbers on 16.x (read from 17.03.38 only). With TalkBack on, the client ignores the tap.
+- The source received was labelled v81 but its docs and versionCode (51) stop at v77.
+
+### v77: Shorts shelf on Home, 16.01+ (2026-12-21; `YoutubeLocalProxy-v77.apk`, NOT device-tested)
+Screenshot 85030. Setting: Layout -> "Shorts shelf on Home" (`shorts_shelf`, default on).
+- reelShelfRenderer (187049775, inferred from the 17.03.38 renderer union, anchored on buttonRenderer) in its own item section after the first video; items reelItemRenderer (158884182), style 11 (reel_item_shorts_style_video), with the video menu; icon 773, "beta".
+- Videos: recentShorts (cached 30 min). Not added to filtered chip feeds. Home cache key has `_shelf`.
+- Unverified on a device: the shelf field number and the card style. v76 changes are included and also still untested.
+
+### v76: Shorts buttons on 16.01+ (2026-12-21; `YoutubeLocalProxy-v76.apk`, NOT device-tested)
+Screenshot 85026 (v75); target 84932. Field numbers read from the 17.03.38 dex.
+- Subscribe missing: wrong extension number (55027417; SubscribeButtonRendererOuterClass is 55419609). Still hidden by the client when already subscribed, and not sent for the own channel.
+- Like/dislike greyed: likeButtonRenderer had no likesAllowed (13); also sends serviceEndpoints (15).
+- Share did nothing: no endpoint; now ShareIntent in fields 7 and 9 (the tap reads 9).
+- Comments did nothing: tap reads buttonRenderer field 19; now a showEngagementPanelEndpoint with 20 comments (one extra request per Short). Unverified that the Shorts player opens the panel; no comment paging there.
+- "..." missing: overlay field 4 (menu: Save to playlist, Share) and field 6 (empty; the tap handler requires it).
+
+### v75: Shorts 16.01+ layout style (2026-12-21; `YoutubeLocalProxy-v75.apk`, NOT device-tested)
+- Screenshot 85023: v74 gave the old bottom bar (like/dislike/comments/share in a row). Cause: overlay field 12 (`Lajri.r`, layout style enum) was not sent; `Lgqw.o` then returns 10, and `Lgqw.D` (style 6/8/10/11) builds the bottom bar. `Lgqw.o` returns enum+1 (`Laddw.bz`), and style 12 is the one that takes the `reel_player_right_header` + `reel_right_dyn_bar` column branch in `Lgqw.f`/`Lgqw.r`. So field 12 = 11 is now sent on 16.01+. This replaces the "layout style not sent" note in v74.
+- Comment count still shows the word "Comments" in the screenshot: the `commentsEntryPointHeaderRenderer` lookup found nothing for that Short (live streams may have none). Still open. versionCode 49 / 0.5.41.
+
+### v74: Shorts screen on 16.01+ matches screenshot 84932 (2026-12-21; `YoutubeLocalProxy-v74.apk`, NOT device-tested)
+- Request: "update youtube 16.00+ shorts page to match the image" (back arrow top left, camera top right, "..." on top of the right column, like with count, Dislike, comment count, Share, title, channel avatar + name + SUBSCRIBE, sound thumbnail bottom right). Proxy only; the client APK is untouched. The upload `YouTube_Vanced.apk` is 17.03.38; all field numbers below were read from its dex, NOT from a 16.x client.
+- `YoutubeiResponses.reelOverlay` now branches on `AppVersion.hasShortsPivot()` (16.01+; 16.00 does not exist as a release, so this is the "16.00+" gate) into `addModernReelFields`. 15.x keeps the old fields 8/9 (comments/share) - on 16+ those are other renderers (`Lajri.n/o`), so they are no longer sent there.
+- Overlay message = `Lajri` (classes.dex, protobuf-lite info decoded with `tools/pbinfo2.py`; binders `Lgqw.f/r/v`, `Lgzw.m`, `Lgyl.*`). What is sent now (16.01+):
+  - 1 like (unchanged), 2 title, 3 header (title 1, date 2, channel 4, avatar 5; unchanged).
+  - 11 `subscribeButtonRenderer` (ext 55027417 = 0x34da2d9) in a wrapper: the footer Subscribe button (`reel_footer_subscribe_button`, bound in `Lgqw.v` via `Lgzw.m`). Same message as the 15.x `SubContents`, built by `nextSubscribeButton(channelId, "", true)`; `plainLabels` = no red text colour (the Shorts button is a red box). Not sent for the signed-in account's own channel.
+  - 13 comments `buttonRenderer` (text = comment count, icon COMMENT) - `Lgqw.k`. 19 share `buttonRenderer` (text "Share") - `Lgqw.j`.
+  - 18 = 3: `Laddw.bB(3) == 4` makes the client draw the dislike button (label "Dislike" is the app's own string `reel_footer_dislike`; it reuses the like renderer).
+  - 22 `pivotButtonRenderer` (ext 309756362 = 0x127681ca): field 1 = channel avatar thumbnail, field 3 tracking. The sound thumbnail at the bottom right.
+  - 23 `{1: 1}`: `Laddw.bC(1) == 2` = style with the "..." menu (`reel_player_right_cell_menu_A`) on TOP of the column and the pivot button at the bottom, as in the screenshot. Absent = old style (pivot on top, menu at the bottom).
+  - 25 `buttonRenderer` (empty apart from tracking): oneof case 25 = camera button (`reel_header_camera_button`). Case 32 would be the search button instead (`Lgqw.i` / `Lgqw.B`, `Lgqw.f` 0x018c: camera view if case 25 is set, else search view).
+- `InnertubeEndpoint.WatchPage.commentCount`: read from `commentsEntryPointHeaderRenderer.commentCount` of the /next answer. If YouTube's answer has no such renderer the button shows the word "Comments" instead of the number.
+- Unverified / open (all of it needs a device with a 16.x or 17.x client):
+  - Whether a 16.01-16.x client reads the same field numbers; the style field 23 may not exist before 17.x (then it is ignored and the "..." stays at the bottom).
+  - The camera button has no endpoint, the comments/share buttons have no action (as before), "..." has no menu content, the Subscribe tap is not wired to the proxy (the renderer carries the same actions as the 15.x one).
+  - Pivot oneof 7 (icon type) is not sent, so the small waveform badge over the sound thumbnail may be missing. Layout style `Lajri.r` (field 12) is not sent (default footer `reel_player_dyn_footer_vert`).
+  - The comment count lookup against YouTube's real /next answer for a Short.
+- Build: `tools/build_nogradle.sh` (version 48 / 0.5.40, output `YoutubeLocalProxy-v74.apk`; paths in the script are /home/claude/tools and /home/claude/src). New helper `tools/pbinfo2.py` decodes the protobuf-lite message info of a class in a dex (`python3 pbinfo2.py classesN.dex 'Lajri;'`).
+
+### v73: answer upload/create (2026-12-21; `YoutubeLocalProxy-v73.apk`, NOT device-tested)
+- v72 log 21_12-20-36-51: Scotty upload works; `upload/create` unanswered gave "CreateDraftVideoTask UploadFeedbackItem not populated". Now answered (`createDraftAnswer`) with a placeholder video id. Still nothing sent to YouTube.
+- Next: whatever `upload/*` or metadata request follows (title and privacy are not in upload/create). versionCode 47 / 0.5.39.
+
+
+### v72: upload stage 1 fix (2026-12-21; `YoutubeLocalProxy-v72.apk`, NOT device-tested)
+- v71 log 21_12-20-34-47: the file (779163 bytes) arrived, the app kept querying and never sent `upload/createvideo`. Likely cause: the Scotty start reply lacked `X-Goog-Upload-Header-Scotty-Resource-Id` (read by `Laqye`). Now sent.
+- Uploads are kept for a day. Client APK is unchanged from v71. versionCode 46 / 0.5.38.
+
+
+### v71: video upload, stage 1 (2026-12-21; `YoutubeLocalProxy-v71.apk` + `YouTube_Vanced_upload.apk`, NOT device-tested)
+- Client 15.33.34: Scotty URL (class `Ladrz`) changed to `http://localhost:8080/upload/youtubei`. Upload error 33 = SCOTTY_ERROR_RESPONSE_CODE (the fake token sent to Google).
+- `UploadEndpoint` receives the file into the app's external files dir `uploads/`. Nothing reaches YouTube.
+- `upload/*` youtubei requests are logged as hex under tag `Upload`.
+- Next: answer `upload/createvideo` (request Lbaja: 1 context, 2 resource id, 3 frontendUploadId, 6 metadata), find title/privacy in the logs, then upload with the saved web session. versionCode 45 / 0.5.37.
+
+
+### v70: Library icons sometimes black (2026-12-21; `YoutubeLocalProxy-v70.apk`, NOT device-tested)
+- `tintIcon` now sets compactLinkRenderer field 17 on all versions, not only 16.01+. Cause is inferred from the earlier 16.40 finding; the user's client version for screenshot 85005 is unknown and 15.x handling of field 17 is unchecked.
+- Noticed, not changed: the Downloads row subtitle is the fixed text "4 videos". versionCode 44 / 0.5.36.
+
+
+### v69: edge-to-edge search cards, 15.33+ (2026-12-21; `YoutubeLocalProxy-v69.apk`, NOT device-tested)
+- Search video and playlist cards now send videoWithContextRenderer field 26 = 5, as Home does. 14.38-15.32 keep the inset layout (no full-bleed selector there). versionCode 43 / 0.5.35.
+
+
+### v68: search playlist cards match the video cards, 14.38+ (2026-12-21; `YoutubeLocalProxy-v68.apk`, NOT device-tested)
+- Search playlists are sent as the wide video card (`widePlaylistCard`), field 7 = browse VL<id>. The count/icon side panel is painted into the image by the new `PlaylistThumbEndpoint` (`/proxy/playlist_thumb`).
+- Older than 14.38 keeps `playlistRenderer`. Channel/Library playlist rows are unchanged.
+- Open: card look and tap on a device; no 3-dot menu on these cards. versionCode 42 / 0.5.34.
+
+
 ### v59: + did nothing (2026-12-21; `YoutubeLocalProxy-v59.apk`, NOT device-tested)
 
 ### v66: watch-page related chips (2026-12-21; `YoutubeLocalProxy-v66.apk`, NOT device-tested)

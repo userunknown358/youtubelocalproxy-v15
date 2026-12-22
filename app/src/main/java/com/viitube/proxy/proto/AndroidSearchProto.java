@@ -1008,8 +1008,13 @@ public final class AndroidSearchProto {
                     public int getSectionCount() { return mSection.size(); }
                     public AndroidSearchProto.Root.Contents.SearchResults.SearchResultsContents.ItemSectionRender getSection(int index) { return mSection.get(index); }
 
+                    /** List entry 90823135, chipCloudRenderer: a chip row above the results (v86). */
+                    private ProtoMessage mChipCloud;
+                    public SearchResultsContents setChipCloud(ProtoMessage value) { mChipCloud = value; return this; }
+
                     @Override
                     public void writeTo(ProtoWriter writer) {
+                        if (mChipCloud != null) writer.writeMessage(90823135, mChipCloud);
                         for (int i = 0; i < mSection.size(); i++) writer.writeMessage(50195462, mSection.get(i));
                     }
 

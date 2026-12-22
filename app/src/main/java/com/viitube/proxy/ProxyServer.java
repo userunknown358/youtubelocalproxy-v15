@@ -94,7 +94,10 @@ public class ProxyServer extends NanoHTTPD {
         register("/proxy/ca.crt", new CertificateEndpoint());
         register("/proxy/dump", new ProxyDumpEndpoint());
         register("/proxy/raw", new RawEndpoint());
+        register("/upload/youtubei", new UploadEndpoint());
+        register("/upload/youtubei/*", new UploadEndpoint());
         register("/proxy/icon/*", new IconEndpoint());
+        register("/proxy/playlist_thumb", new PlaylistThumbEndpoint());
         register("/proxy/thumb/*", new WatchedThumbEndpoint());
         register("/proxy/avatar/*", new ChannelAvatarEndpoint());
         register("/feeds/api/standardfeeds/*/most_popular", new MostPopularEndpoint());

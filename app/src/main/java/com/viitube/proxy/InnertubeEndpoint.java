@@ -888,6 +888,8 @@ public class InnertubeEndpoint implements Endpoint {
         String dateText = "";
         /** The signed-in account's rating of the video: LIKE, DISLIKE or INDIFFERENT ("" signed out). */
         String likeStatus = "";
+        /** The comment count as YouTube writes it (\"1.2K\"); empty when the answer has none. */
+        String commentCount = "";
         final List<Video> related = new ArrayList<Video>();
     }
 
@@ -919,6 +921,8 @@ public class InnertubeEndpoint implements Endpoint {
             page.dateText = runs(primary.optJSONObject("dateText"));
         }
         if (YouTubeAuth.signedIn()) page.likeStatus = findFirst(response, "likeStatus");
+        JSONObject commentsEntry = firstObject(response, "commentsEntryPointHeaderRenderer");
+        if (commentsEntry != null) page.commentCount = runs(commentsEntry.optJSONObject("commentCount"));
         JSONObject owner = firstObject(response, "videoOwnerRenderer");
         if (owner != null) {
             page.video.channel = runs(owner.optJSONObject("title"));
@@ -2165,6 +2169,27 @@ public class InnertubeEndpoint implements Endpoint {
     /** Marks a browse request's params as a Home chip; the rest is YouTube's continuation token. */
     static final String CHIP_PARAMS = "vtpchip:";
     static final String RELATED_CHIP = "vtprc:";
+    /** Longest video the Shorts chips keep (the same limit the Shorts tab uses). */
+    static final int SHORTS_MAX_SECONDS = 60;
+    /** The Shorts chip of the Subscriptions page (browse params). */
+    static final String SHORTS_BROWSE_PARAMS = "vtpshorts";
+    /** The Shorts chip of Search: searchEndpoint params, base64 of "vtshorts". */
+    static final String SHORTS_SEARCH_PARAMS = "dnRzaG9ydHM=";
+    /** Query prefix inside a search continuation token that keeps the Shorts filter. */
+    static final String SHORTS_QUERY_PREFIX = "vtshorts:";
+
+    /** Only the videos of at most {@link #SHORTS_MAX_SECONDS}: what the Shorts chips show. */
+    static List<Video> onlyShorts(List<Video> videos) {
+        List<Video> out = new ArrayList<Video>();
+        if (videos == null) return out;
+        for (Video v : videos) {
+            int seconds = v.duration == null || v.duration.isEmpty() ? 0 : durationSecondsPublic(v.duration);
+            if (seconds > 0 && seconds <= SHORTS_MAX_SECONDS) out.add(v);
+        }
+        return out;
+    }
+    /** Chip token prefix of the default category chips (no YouTube chips): "cat:Music". */
+    static final String CATEGORY_CHIP = "cat:";
 
     private static volatile List<String[]> sHomeChips = new ArrayList<String[]>();
 

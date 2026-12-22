@@ -17,8 +17,8 @@ android {
         applicationId "net.truehosting.ytproxy"
         minSdkVersion 9
         targetSdkVersion 33
-        versionCode 41
-        versionName "0.5.33"
+        versionCode 56
+        versionName "0.5.48"
     }
 
     compileOptions {
