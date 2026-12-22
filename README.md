@@ -108,6 +108,73 @@ are stored locally until upload succeeds; selecting **Not now** keeps them on
 the device. The HTTPS host can see the sender's IP address while handling an
 upload.
 
+## How playback works
+
+The proxy never downloads or transcodes a video. It answers the app's requests with the address
+of a stream and lets the phone read the stream from YouTube directly; the one exception is the
+720p muxer below, which stitches two streams together on the phone while the video plays.
+
+```
+ YouTube app                        this proxy (port 8080)                     YouTube / instance
+ -----------                        ----------------------                     ------------------
+ POST /youtubei/v1/player  ───────► YoutubeiEndpoint("player")
+ (2015+ protobuf apps)               └─ PlayerLookup: ask Innertube as ANDROID, ───► /youtubei/v1/player
+                                        IOS, MWEB ... (or Invidious, if set)  ◄───  streamingData + links
+                                     └─ pick formats, add the audio-only stream
+                                     └─ answer in protobuf  ◄────────────────────  (links point at googlevideo.com,
+ GET  <stream link>  ◄────────────── or at this proxy for muxed qualities)           or at /get_video?video_id=...&q=720
+ GET /get_video?video_id=...  ─────► VideoRedirectEndpoint
+ (legacy 2012-2014 apps, Atom feeds)  └─ plain format: 302 redirect ───────────────► googlevideo.com (phone <-> Google)
+                                     └─ 720p: Mp4Mux serves one MP4 built from ───► video-only + audio streams,
+                                        two streams, with Range support              read with Range requests
+```
+
+**1. The app asks for the video.** Two families of apps are served. The protobuf apps (2015 and
+newer) call `POST /youtubei/v1/player`. The legacy apps read an Atom entry from
+`/feeds/api/videos/ID` whose `media:content` points at `/get_video?video_id=ID`
+(`VideoInfoEndpoint`, `VideoRedirectEndpoint`).
+
+**2. The proxy gets YouTube's player answer** (`PlayerLookup`). It sends a player request
+as one of several clients (`ANDROID`, `IOS`, `MWEB`, `WEB_EMBEDDED_PLAYER`, `TVHTML5`; the
+experimental muxer tries `ANDROID_VR` first). A client the server refuses with HTTP 400 or 404 is left
+alone for 30 minutes. If an **Invidious instance** is set in the settings, the answer comes
+from `/api/v1/videos/ID?local=true` instead, and those links keep working past the first minute.
+Player answers are kept in a bounded in-memory cache and never written to disk.
+
+**3. Stream links are made playable.** Browser-style links carry a scrambled `n` parameter
+and sometimes a signature cipher. `NDecoder` solves both by running YouTube's player script in a
+hidden WebView with the yt-dlp/ejs solver (Android 6 and newer). A stream link is tied to the client that
+asked for it, so the proxy fetches it with that client's user agent (`streamUserAgent`), not the one
+Android's media player sends.
+
+**4. The answer is shaped for the app.** For the protobuf apps the proxy writes the player answer
+itself: the formats the setting allows (360p by default), each with the sort key the app orders its quality
+menu by, and always the audio-only stream (itag 139/140) in the adaptive list, without which the apps
+stop at the lock screen or in the background.
+
+**5. The phone plays the stream.**
+- *Plain formats* (360p with sound, video-only up to 1080p, audio only): the proxy answers with a
+  `302` redirect to the `googlevideo.com` link, with `Cache-Control: no-store`, and the player reads it directly.
+- *720p and other muxed qualities*: YouTube gives these as separate video and audio streams, so
+  `/get_video?...&q=720` is answered by `Mp4Mux`. It reads the stream headers (`moov`, `sidx`) and fragment
+  headers, builds the layout of one MP4 with both tracks interleaved, and serves it with an exact
+  `Content-Length` and `Range` support, fetching the real bytes from YouTube as the player asks for them.
+  Plans are kept for an hour (the last eight videos). Videos of up to 480 fragments become a classic MP4;
+  longer ones a fragmented MP4, which needs a player that reads those.
+
+**6. The first-minute limit.** Without a proof-of-origin token YouTube serves most adaptive
+links only for about the first minute and then answers HTTP 403. Before muxing, the proxy probes the
+last kilobyte of each stream (`endReachable`). If no client gets complete streams, the video
+plays in 360p instead of stopping. Two ways around the limit: set an Invidious instance, or let the
+phone mint a token (`PoTokenMinter`, Android 6 and newer; see
+[The proof-of-origin token](#the-proof-of-origin-token)).
+
+**Fallback order for a video above 360p:** Invidious instance (if set) → YouTube's own streams with a token
+(if the phone can mint one) → YouTube's own streams from the clients above (checked for a complete file) → the 360p
+file with sound. If muxing fails at any point, the 360p stream is used.
+
+Useful when something does not play: `adb logcat -s Mp4Mux VideoRedirect`.
+
 ## Video search
 
 Video search (`/feeds/api/videos?q=`) supports `start-index` and `max-results`
