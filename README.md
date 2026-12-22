@@ -3,7 +3,7 @@
 An Android HTTP proxy that provides legacy YouTube Data API-style Atom feeds and
 redirects supported playback requests to YouTube's media servers. It is designed
 to run on-device, including older phones. Video data is streamed directly from
-YouTube; the app does not download or transcode video.
+YouTube; the app does not download or transcode video. This no longer relies on invidious/notpipe for playback so you do not need to worry about invidious side restrictions
 
 ## Features
 
