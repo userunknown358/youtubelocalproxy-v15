@@ -700,6 +700,10 @@ turn every read into a string twice the size of the answer.
 - `tools/protoc_java.py` — the generator.
 - `gradle/wrapper/` — pinned Gradle Wrapper.
 
+# To do (may not be updated so it may be done):
+- Add YouTube Gaming support
+- Add YouTube Music support
+
 ## License
 
 This project is licensed under the MIT License - see the LICENSE.MD file for details.
