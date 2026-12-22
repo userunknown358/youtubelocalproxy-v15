@@ -12,6 +12,7 @@ YouTube; the app does not download or transcode video.
 - Playlist queues and playing the next video by itself, for the protobuf API.
 - YouTube Data API v3-backed popular feeds and optional upload metadata.
 - Playback redirects for supported progressive MP4 formats.
+- Support for YouTube Leanback (YouTube TV) 1.3.11, see below.
 - A second API for the 2015-2016 YouTube Android apps: the protobuf Innertube
   API (`/youtubei/v1/...`), see below.
 - Local HTTP server on port `8080`, with an optional rooted-device redirect
@@ -392,6 +393,29 @@ The generated Java in `proto/` carries hand edits, so `tools/protoc_java.py` mus
 the whole directory (it deletes `ChannelBarProto`, `LikeProto` and `SortMenuProto` and rewrites
 `AndroidFullNextProto` and `VideoListProto`); generate in a scratch copy and merge only the
 intended schema changes.
+
+### YouTube Leanback (YouTube TV 1.3.11)
+
+The proxy also answers the Android TV app **YouTube Leanback 1.3.11** (package `youtube.tv`). The
+proxy treats a client as the TV app when its user agent contains `youtube.tv` or its major version is `1`
+(`AppVersion`). The field numbers were read from that APK. The code is in `TvResponses`,
+`TvDeviceKey` and the TV branches of `YoutubeiEndpoint`.
+
+| Part of the app | What the proxy does |
+|---|---|
+| Device sign-in (`/deviceregistration/v1/devices`) | The TV app does not accept a plain device key: it decrypts the `key` field with its own project key and fails with "Project key signature does not match." (then "Giving up device auth after 5 tries") when the value was made for another app. `TvDeviceKey` builds the value the app expects: a random device key, AES-128-CTR encrypted, with the app's SHA-1 key check and HMAC-SHA1 trailer. |
+| Config (`/youtubei/v1/config`) | The TV app parses this as protobuf, so the phone apps' JSON config is invalid for it. The proxy answers an empty message and the app keeps its built-in defaults. |
+| Sidebar (`/youtubei/v1/guide`) | `TvResponses.guide()` sends Home, Subscriptions, History, Watch Later, Popular on YouTube, Music and Settings. |
+| Pages (`/youtubei/v1/browse`) | The TV browse screen draws only `sectionListRenderer` (not the phone's tabs), and its horizontal lists take `gridVideoRenderer`, so each page is a list of shelves of grid videos (`TvResponses.shelf`, 15 videos per shelf). Home shows Recommended (the account's feed when signed in), Popular on YouTube and Music; Popular and Music have pages of their own; Subscriptions, History and Watch Later show the signed-in account's feed; a channel page shows its uploads. |
+| Playback | Uses the same player path as the other apps (see [How playback works](#how-playback-works)). |
+
+**HTTPS.** The app targets SDK 23 or lower, so it trusts certificates installed as a user CA. The
+proxy serves its certificate at `http://PHONE-IP:8080/proxy/ca.crt` (`CertificateEndpoint`). The
+system-store route for rooted devices is described under
+[HTTPS on rooted devices](#https-on-rooted-devices).
+
+Status: written from the app's code; check the sections you use on your own device. Browse
+pages other than the ones above fall back to the common code, which is built for the phone apps.
 
 ### Endless lists
 
