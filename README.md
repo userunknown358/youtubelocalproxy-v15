@@ -704,6 +704,8 @@ turn every read into a string twice the size of the answer.
 - Add YouTube Gaming support
 - Add YouTube Music support
 
+I am considering not using AI to continue this project
+
 ## License
 
 This project is licensed under the MIT License - see the LICENSE.MD file for details.
