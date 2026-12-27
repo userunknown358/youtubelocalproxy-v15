@@ -167,6 +167,11 @@ public class InnertubeEndpoint implements Endpoint {
     /** The videos of the popular feed, without the extra metadata lookups. */
     static List<Video> popularVideos(String region, String category, int resultLimit,
                                      Config config) throws Exception {
+        return BlockList.filter(popularVideosUnfiltered(region, category, resultLimit, config));
+    }
+
+    private static List<Video> popularVideosUnfiltered(String region, String category, int resultLimit,
+                                     Config config) throws Exception {
         String gl = popularRegion(region, config);
         boolean hasCategory = category != null && !category.isEmpty();
         boolean music = hasCategory && category.toLowerCase(Locale.US).contains("music");
@@ -253,11 +258,193 @@ public class InnertubeEndpoint implements Endpoint {
         return videos;
     }
 
+    // ------------------------------------------------------------ Shorts for one page's shelf
+
+    /** The Shorts tab of a channel page. */
+    private static final String SHORTS_TAB_PARAMS = "EgZzaG9ydHPyBgUKA5oBAA%3D%3D";
+    private static final long SHELF_TTL = 30 * 60 * 1000L;
+    private static final java.util.Map<String, Object[]> SHELVES =
+            java.util.Collections.synchronizedMap(new java.util.HashMap<String, Object[]>());
+
+    @SuppressWarnings("unchecked")
+    private static List<Video> shelf(String key) {
+        Object[] entry = SHELVES.get(key);
+        return entry != null && System.currentTimeMillis() - (Long) entry[0] < SHELF_TTL
+                ? (List<Video>) entry[1] : null;
+    }
+
+    private static void keepShelf(String key, List<Video> videos) {
+        if (videos.isEmpty()) return;
+        if (SHELVES.size() > 60) SHELVES.clear();
+        SHELVES.put(key, new Object[]{System.currentTimeMillis(), videos});
+    }
+
+    /** Shorts YouTube finds for these words (a search query, a watched video's title). */
+    static List<Video> searchShorts(String query, Config config) {
+        return BlockList.filter(searchShortsUnfiltered(query, config));
+    }
+
+    private static List<Video> searchShortsUnfiltered(String query, Config config) {
+        List<Video> cached = shelf("q:" + query);
+        if (cached != null) return withViews(cached, config);
+        List<Video> found = new ArrayList<Video>();
+        for (String words : new String[]{query, query + " #shorts"}) {
+            try {
+                collectShorts(post("search", englishContext(config).put("query", words), config), found);
+            } catch (Exception e) {
+                android.util.Log.w("InnertubeEndpoint", "Shorts search unavailable: " + e);
+            }
+            if (found.size() >= 6) break;
+        }
+        keepShelf("q:" + query, found);
+        return withViews(found, config);
+    }
+
+    /** The newest Shorts of these channels, taken in turns; at most {@code CHANNELS} of them. */
+    static List<Video> channelShorts(List<String> channelIds, final Config config) {
+        return BlockList.filter(channelShortsUnfiltered(channelIds, config));
+    }
+
+    private static List<Video> channelShortsUnfiltered(List<String> channelIds, final Config config) {
+        final int channels = Math.min(12, channelIds.size());
+        String key = "c:" + channelIds.subList(0, channels);
+        List<Video> cached = shelf(key);
+        if (cached != null) return withViews(cached, config);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        List<java.util.concurrent.Callable<List<Video>>> tasks =
+                new ArrayList<java.util.concurrent.Callable<List<Video>>>();
+        for (final String id : channelIds.subList(0, channels)) {
+            tasks.add(new java.util.concurrent.Callable<List<Video>>() {
+                public List<Video> call() throws Exception {
+                    List<Video> videos = new ArrayList<Video>();
+                    collectShorts(post("browse", englishContext(config).put("browseId", id)
+                            .put("params", SHORTS_TAB_PARAMS), config), videos);
+                    return videos;
+                }
+            });
+        }
+        List<List<Video>> lists = new ArrayList<List<Video>>();
+        try {
+            for (java.util.concurrent.Future<List<Video>> future
+                    : pool.invokeAll(tasks, 6, java.util.concurrent.TimeUnit.SECONDS)) {
+                try {
+                    lists.add(future.get());
+                } catch (Exception e) {
+                    android.util.Log.w("InnertubeEndpoint", "Channel Shorts unavailable: " + e);
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        pool.shutdownNow();
+        List<Video> found = new ArrayList<Video>();
+        for (int round = 0; round < 3; round++) {
+            for (List<Video> list : lists) {
+                if (round < list.size() && !containsVideo(found, list.get(round).id)) {
+                    found.add(list.get(round));
+                }
+            }
+        }
+        keepShelf(key, found);
+        return withViews(found, config);
+    }
+
+    private static JSONObject englishContext(Config config) throws org.json.JSONException {
+        JSONObject body = context(config);
+        body.getJSONObject("context").getJSONObject("client").put("hl", "en");
+        return body;
+    }
+
+    /** Looks up the view count of the shelf's videos that came without one. */
+    static List<Video> withViews(List<Video> videos, Config config) {
+        List<Video> missing = new ArrayList<Video>();
+        for (Video v : videos.subList(0, Math.min(10, videos.size()))) {
+            if ("0".equals(numericCount(v.views))) missing.add(v);
+        }
+        if (!missing.isEmpty() && PlayerLookup.tokenContext != null) {
+            enrichVideos(missing, config, PlayerLookup.tokenContext);
+        }
+        return videos;
+    }
+
+    /** shortsLockupViewModel, reelItemRenderer and ordinary videos of at most a minute. */
+    private static void collectShorts(Object node, List<Video> out) {
+        if (out.size() >= 30) return;
+        if (node instanceof JSONArray) {
+            JSONArray array = (JSONArray) node;
+            for (int i = 0; i < array.length(); i++) collectShorts(array.opt(i), out);
+            return;
+        }
+        if (!(node instanceof JSONObject)) return;
+        JSONObject object = (JSONObject) node;
+        Video video = null;
+        JSONObject lockup = object.optJSONObject("shortsLockupViewModel");
+        JSONObject reel = object.optJSONObject("reelItemRenderer");
+        JSONObject plain = object.optJSONObject("videoRenderer");
+        if (lockup != null) {
+            JSONObject tap = lockup.optJSONObject("onTap");
+            tap = tap == null ? null : tap.optJSONObject("innertubeCommand");
+            tap = tap == null ? null : tap.optJSONObject("reelWatchEndpoint");
+            JSONObject texts = lockup.optJSONObject("overlayMetadata");
+            if (tap != null && texts != null) {
+                video = new Video();
+                video.id = tap.optString("videoId", "");
+                JSONObject title = texts.optJSONObject("primaryText");
+                JSONObject views = texts.optJSONObject("secondaryText");
+                if (title != null) video.title = title.optString("content", "");
+                if (views != null) video.views = plainCount(views.optString("content", ""));
+                if ("0".equals(video.views)) {
+                    java.util.regex.Matcher spoken = java.util.regex.Pattern.compile(
+                            "([0-9][0-9.,]*)\\s*(thousand|million|billion)?\\s+views")
+                            .matcher(lockup.optString("accessibilityText", ""));
+                    if (spoken.find()) {
+                        String unit = spoken.group(2);
+                        video.views = plainCount(spoken.group(1) + (unit == null ? ""
+                                : unit.startsWith("t") ? "K" : unit.startsWith("m") ? "M" : "B"));
+                    }
+                }
+            }
+        } else if (reel != null) {
+            video = new Video();
+            video.id = reel.optString("videoId", "");
+            JSONObject title = reel.optJSONObject("headline");
+            JSONObject views = reel.optJSONObject("viewCountText");
+            if (title != null) video.title = title.optString("simpleText", "");
+            if (views != null) video.views = plainCount(views.optString("simpleText", ""));
+        } else if (plain != null) {
+            Video parsed = parseVideo(plain);
+            int seconds = parsed.duration.isEmpty() ? 0 : durationSecondsPublic(parsed.duration);
+            if (seconds > 0 && seconds <= SHORTS_MAX_SECONDS) video = parsed;
+        }
+        if (video != null && isValidVideoId(video.id) && !containsVideo(out, video.id)) out.add(video);
+        java.util.Iterator<String> names = object.keys();
+        while (names != null && names.hasNext()) collectShorts(object.opt(names.next()), out);
+    }
+
+    /** "1.2M views" as "1200000"; "0" when there is no number. */
+    private static String plainCount(String text) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("([0-9][0-9.,]*)\\s*([KMB]?)").matcher(text);
+        if (!m.find()) return "0";
+        String unit = m.group(2);
+        long scale = "K".equals(unit) ? 1000L : "M".equals(unit) ? 1000000L
+                : "B".equals(unit) ? 1000000000L : 1L;
+        try {
+            return String.valueOf((long) (Double.parseDouble(m.group(1).replace(",", "")) * scale));
+        } catch (NumberFormatException e) {
+            return "0";
+        }
+    }
+
     private static List<Video> recentShorts = new ArrayList<Video>();
     private static long recentShortsAt;
 
     /** Shorts uploaded this week, then this month (search filters: date, video, under 4 minutes). */
-    static synchronized List<Video> recentShorts(Config config) {
+    static List<Video> recentShorts(Config config) {
+        return BlockList.filter(recentShortsUnfiltered(config));
+    }
+
+    private static synchronized List<Video> recentShortsUnfiltered(Config config) {
         if (!recentShorts.isEmpty() && System.currentTimeMillis() - recentShortsAt < 30 * 60 * 1000L) {
             return recentShorts;
         }
@@ -533,6 +720,20 @@ public class InnertubeEndpoint implements Endpoint {
      */
     static SearchPage searchPage(String query, int startIndex, int limit, Config config,
                                  Context context) throws Exception {
+        SearchPage found = searchPageUnfiltered(query, startIndex, limit, config, context);
+        SearchPage page = new SearchPage();
+        page.videos = BlockList.filter(found.videos);
+        for (SearchChannel channel : found.channels) {
+            if (!BlockList.channelBlocked(channel.id, channel.name)) page.channels.add(channel);
+        }
+        page.playlists = found.playlists;
+        page.hasMore = found.hasMore;
+        page.total = found.total;
+        return page;
+    }
+
+    private static SearchPage searchPageUnfiltered(String query, int startIndex, int limit, Config config,
+                                 Context context) throws Exception {
         int endIndex = startIndex + limit - 1;
         LoadedSearch loaded;
         synchronized (SEARCHES) {
@@ -584,7 +785,12 @@ public class InnertubeEndpoint implements Endpoint {
     private static void loadSearchPages(String query, LoadedSearch loaded, int endIndex,
                                         Config config) throws Exception {
         if (loaded.loadedAt == 0) {
-            JSONObject response = post("search", InnertubeEndpoint.context(config).put("query", query), config);
+            // "query\u0001params": a filtered search.
+            int split = query.indexOf('\u0001');
+            JSONObject request = InnertubeEndpoint.context(config)
+                    .put("query", split < 0 ? query : query.substring(0, split));
+            if (split >= 0) request.put("params", query.substring(split + 1));
+            JSONObject response = post("search", request, config);
             loaded.estimatedResults = parseLong(response.optString("estimatedResults", ""));
             addSearchPage(response, loaded);
             loaded.loadedAt = System.currentTimeMillis();
@@ -900,6 +1106,17 @@ public class InnertubeEndpoint implements Endpoint {
      */
     static WatchPage watchPage(String videoId, int relatedLimit, Config config, Context context)
             throws Exception {
+        WatchPage page = watchPageUnfiltered(videoId, relatedLimit, config, context);
+        List<Video> kept = BlockList.filter(page.related);
+        if (kept != page.related) {
+            page.related.clear();
+            page.related.addAll(kept);
+        }
+        return page;
+    }
+
+    private static WatchPage watchPageUnfiltered(String videoId, int relatedLimit, Config config, Context context)
+            throws Exception {
         WatchPage page = new WatchPage();
         page.video.id = videoId;
         Future<Runnable> metadata = ENRICH_POOL.submit(new MetadataTask(page.video, config, context));
@@ -922,7 +1139,12 @@ public class InnertubeEndpoint implements Endpoint {
         }
         if (YouTubeAuth.signedIn()) page.likeStatus = findFirst(response, "likeStatus");
         JSONObject commentsEntry = firstObject(response, "commentsEntryPointHeaderRenderer");
-        if (commentsEntry != null) page.commentCount = runs(commentsEntry.optJSONObject("commentCount"));
+        if (commentsEntry != null) {
+            page.commentCount = runs(commentsEntry.optJSONObject("commentCount"));
+            if (!page.commentCount.isEmpty()) {
+                synchronized (PAGE_COMMENT_COUNT) { PAGE_COMMENT_COUNT.put(videoId, page.commentCount); }
+            }
+        }
         JSONObject owner = firstObject(response, "videoOwnerRenderer");
         if (owner != null) {
             page.video.channel = runs(owner.optJSONObject("title"));
@@ -1031,6 +1253,13 @@ public class InnertubeEndpoint implements Endpoint {
      */
     static RelatedPage relatedPage(String videoId, int offset, int limit, Config config)
             throws Exception {
+        RelatedPage page = relatedPageUnfiltered(videoId, offset, limit, config);
+        page.videos = BlockList.filter(page.videos);
+        return page;
+    }
+
+    private static RelatedPage relatedPageUnfiltered(String videoId, int offset, int limit, Config config)
+            throws Exception {
         LoadedRelated loaded = relatedEntry(videoId);
         RelatedPage page = new RelatedPage();
         synchronized (loaded) {
@@ -1088,6 +1317,8 @@ public class InnertubeEndpoint implements Endpoint {
         String text = "";
         /** The time as an Atom date, which the feeds print and the apps turn into "3 days ago". */
         String published = "";
+        /** YouTube marked the time "(edited)". */
+        boolean edited;
         /** The like count as YouTube wrote it ("1.2K"), empty when none. */
         String likeCount = "";
         /** The number of replies as YouTube wrote it, empty when none. */
@@ -1101,6 +1332,9 @@ public class InnertubeEndpoint implements Endpoint {
         String voteStatus = "";
         /** The like count with the account's like in it ("likeCountLiked"). */
         String likeCountLiked = "";
+        /** The video's creator hearted the comment, and the creator's picture for the badge. */
+        boolean hearted;
+        String creatorAvatar = "";
         /** All size variants from commentSurfaceEntityPayload.imageAttachmentViewModel. */
         final List<CommentImageSource> imageSources = new ArrayList<CommentImageSource>();
         /** YouTube's imageFormatHint, often the only reliable way to recognise a GIF. */
@@ -1163,6 +1397,8 @@ public class InnertubeEndpoint implements Endpoint {
                     String like = state.optString("likeState", "");
                     thread.put("voteStatus", like.endsWith("_LIKED") ? "LIKE"
                             : like.endsWith("_DISLIKED") ? "DISLIKE" : "INDIFFERENT");
+                    String heart = state.optString("heartState", "");
+                    thread.put("hearted", heart.endsWith("_HEARTED") && !heart.endsWith("_UNHEARTED"));
                 }
 
                 // Image attachments are not part of commentEntityPayload. They live in a
@@ -1305,6 +1541,8 @@ public class InnertubeEndpoint implements Endpoint {
             if (authorId.isEmpty() && authorData != null) authorId = authorData.optString("channelId", "");
             String publishedAt = renderer.optString("publishedAt", "");
             if (publishedAt.isEmpty()) publishedAt = runs(publishedText);
+            // "1 year ago (edited)": the date drops the mark, so keep it apart.
+            comment.edited = publishedAt.contains("(");
             publishedAt = toAtomDate(publishedAt);
             if (id.isEmpty()) id = authorId;
         comment.id = id;
@@ -1330,6 +1568,8 @@ public class InnertubeEndpoint implements Endpoint {
         comment.undislikeAction = renderer.optString("undislikeAction", "");
         comment.voteStatus = renderer.optString("voteStatus", "");
         comment.likeCountLiked = renderer.optString("likeCountLiked", "");
+        comment.hearted = renderer.optBoolean("hearted", false);
+        comment.creatorAvatar = absoluteUrl(renderer.optString("creatorThumbnailUrl", ""));
         comment.replyCount = renderer.optString("replyCount", "");
         if (comment.replyCount.isEmpty()) {
             JSONObject replies = thread.optJSONObject("replies");
@@ -1426,9 +1666,28 @@ public class InnertubeEndpoint implements Endpoint {
         return loaded.comments.isEmpty() && loaded.count.isEmpty() ? loaded.message : "";
     }
 
-    /** The short comment count of a video ("9 tys."), "" when its comments are not read yet. */
+    /** The short comment count of a video ("9 tys."), "" when not read yet or when it is zero. */
     static String commentsCount(String videoId) {
-        return commentsEntry(videoId, false).count;
+        String count = commentsEntry(videoId, false).count;
+        // The comment pages do not always carry the header; the watch page's own entry point does.
+        if (count == null || count.isEmpty()) {
+            synchronized (PAGE_COMMENT_COUNT) { count = PAGE_COMMENT_COUNT.get(videoId); }
+        }
+        return hideZero(count);
+    }
+
+    /** The count the watch page's comments entry point showed, by video id (a small LRU). */
+    private static final java.util.Map<String, String> PAGE_COMMENT_COUNT =
+            new java.util.LinkedHashMap<String, String>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, String> eldest) {
+                    return size() > 64;
+                }
+            };
+
+    /** No counter until there is a comment: "0" and "0 Comments" become "". */
+    static String hideZero(String count) {
+        return count == null || count.trim().matches("0(\\s\\D*)?") ? "" : count;
     }
 
     /** Extract the count from the several comments-header shapes returned by Innertube. */
@@ -1627,8 +1886,25 @@ public class InnertubeEndpoint implements Endpoint {
                     synchronized (SEEN_COMMENTS) { SEEN_COMMENTS.put(comment.id, comment); }
                 }
             }
+            useChannelNames(out, config);
             return out;
         }
+    }
+
+    /** 16.01+ shows the channel's name over a comment, not the "@handle". */
+    private static void useChannelNames(List<Comment> comments, final Config config) {
+        if (!AppVersion.current().atLeast(16, 1)) {
+            AuthorNames.note("skipped: app version " + AppVersion.current().major + "."
+                    + AppVersion.current().minor);
+            return;
+        }
+        AuthorNames.apply(comments, new AuthorNames.Fallback() {
+            @Override
+            public String name(String channelId) throws Exception {
+                JSONObject payload = InnertubeEndpoint.context(config).put("browseId", channelId);
+                return AuthorNames.fromBrowse(post("browse", payload, config, null, 5000, 8000));
+            }
+        });
     }
 
     /** Whether YouTube has more comments than the ones already read. */
@@ -1850,6 +2126,7 @@ public class InnertubeEndpoint implements Endpoint {
             comment.renderMedia = renderMedia;
             page.comments.add(comment);
         }
+        useChannelNames(page.comments, config);
         String next = findCommentsContinuation(response);
         // Reject a server self-loop here. Cross-page loop detection is repeated by the proxy token
         // route using the returned token's current value before it asks YouTube for another page.
@@ -2126,6 +2403,11 @@ public class InnertubeEndpoint implements Endpoint {
                     ? "https://m.youtube.com" : "https://www.youtube.com");
             headers.put("X-YouTube-Bootstrap-Logged-In", "true");
         }
+        // The signed TV client of PlayerLookup (5.x); the unsigned 2.x TV profile stays unsigned.
+        if (YouTubeAuth.signedIn() && "TVHTML5".equals(clientName) && version.startsWith("5.")) {
+            YouTubeAuth.sign(headers, "https://www.youtube.com");
+            headers.put("X-YouTube-Bootstrap-Logged-In", "true");
+        }
         if (extraHeaders != null) headers.putAll(extraHeaders);
 
         if (userAgent == null || userAgent.trim().isEmpty()) {
@@ -2254,6 +2536,10 @@ public class InnertubeEndpoint implements Endpoint {
     }
 
     static List<Video> chipFeed(String endpoint, String token, int limit, Config config, String region) {
+        return BlockList.filter(chipFeedUnfiltered(endpoint, token, limit, config, region));
+    }
+
+    private static List<Video> chipFeedUnfiltered(String endpoint, String token, int limit, Config config, String region) {
         try {
             JSONObject response = post(endpoint, context(config, region).put("continuation", token), config);
             return completeFeedVideos(collectVideos(response, limit));
@@ -2268,6 +2554,13 @@ public class InnertubeEndpoint implements Endpoint {
     }
 
     static List<Video> accountFeed(String browseId, int limit, Config config, String region) {
+        List<Video> found = accountFeedUnfiltered(browseId, limit, config, region);
+        // The other feeds are the account's own lists, which stay whole.
+        return "FEwhat_to_watch".equals(browseId) || "FEsubscriptions".equals(browseId)
+                ? BlockList.filter(found) : found;
+    }
+
+    private static List<Video> accountFeedUnfiltered(String browseId, int limit, Config config, String region) {
         if (!YouTubeAuth.signedIn()) return new ArrayList<Video>();
         try {
             JSONObject response = post("browse", context(config, region).put("browseId", browseId), config);
@@ -2291,6 +2584,10 @@ public class InnertubeEndpoint implements Endpoint {
     }
 
     static List<Video> homeRecommendations(int limit, Config config, String region) {
+        return BlockList.filter(homeRecommendationsUnfiltered(limit, config, region));
+    }
+
+    private static List<Video> homeRecommendationsUnfiltered(int limit, Config config, String region) {
         try {
             JSONObject response = post("browse", context(config, region).put("browseId", "FEwhat_to_watch"), config);
             rememberChips(response);
@@ -3392,7 +3689,8 @@ public class InnertubeEndpoint implements Endpoint {
                             .put("likeCountA11y", toolbar == null ? "" : toolbar.optString("likeCountA11y", ""))
                             .put("likeCount", toolbar == null ? "" : toolbar.optString("likeCountNotliked", ""))
                             .put("likeCountLiked", toolbar == null ? "" : toolbar.optString("likeCountLiked", ""))
-                            .put("replyCount", toolbar == null ? "" : toolbar.optString("replyCount", ""));
+                            .put("replyCount", toolbar == null ? "" : toolbar.optString("replyCount", ""))
+                            .put("creatorThumbnailUrl", toolbar == null ? "" : toolbar.optString("creatorThumbnailUrl", ""));
                     result.add(normalized);
                 }
             }

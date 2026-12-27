@@ -1,5 +1,6 @@
 package com.viitube.proxy;
 
+import java.util.List;
 import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Typeface;
@@ -35,6 +36,7 @@ public class SettingsActivity extends Activity {
     private static final String WATCH = "watch";
     private static final String DATA = "data";
     private static final String STORAGE = "storage";
+    private static final String BLOCKED = "blocked";
     private static final String LAYOUT = "layout";
     private static final String MODMENU = "modmenu";
 
@@ -203,6 +205,8 @@ public class SettingsActivity extends Activity {
     private RadioGroup audioQuality;
     private CheckBox comments;
     private CheckBox renderCommentImages;
+    private CheckBox commentsTitleIcon;
+    private CheckBox postsFullWidth;
     private CheckBox captions;
     private CheckBox ryd;
     private EditText invidious;
@@ -215,6 +219,9 @@ public class SettingsActivity extends Activity {
     private CheckBox pivotCreate;
     private Spinner createLabel, createIcon, createDest, commentsHeader, descHeader;
     private CheckBox darkTheme;
+    private CheckBox lightCommentsText;
+    private CheckBox commentsFollowTheme;
+    private CheckBox creatorHeart;
     private CheckBox subsShelf;
     private EditText ownButtonStyle;
     private EditText styleFinder;
@@ -254,6 +261,9 @@ public class SettingsActivity extends Activity {
             setTitle("Mod Menu");
             modMenu(screen);
             saveButton(screen);
+        } else if (BLOCKED.equals(category)) {
+            setTitle("Blocked");
+            blocked(screen);
         } else {
             setTitle("Storage");
             storage(screen);
@@ -268,7 +278,8 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
-        if (category != null && !STORAGE.equals(category) && !isFinishing()) apply();
+        if (category != null && !STORAGE.equals(category) && !BLOCKED.equals(category)
+                && !isFinishing()) apply();
     }
 
     // ------------------------------------------------------------------ the first screen
@@ -289,6 +300,8 @@ public class SettingsActivity extends Activity {
                 "Pivot bar layout and icon style.");
         row(screen, MODMENU, "Mod Menu", android.R.drawable.ic_menu_manage,
                 "Protobuf dump of what the YouTube apps send.");
+        row(screen, BLOCKED, "Blocked", android.R.drawable.ic_menu_close_clear_cancel,
+                "Videos and channels you chose not to see.");
         row(screen, STORAGE, "Storage", android.R.drawable.ic_menu_delete,
                 "What the proxy keeps on this phone.");
     }
@@ -324,6 +337,36 @@ public class SettingsActivity extends Activity {
         line.setBackgroundColor(0x33888888);
         screen.addView(line, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+    }
+
+    private void blocked(LinearLayout screen) {
+        BlockList.init(this);
+        List<String[]> entries = BlockList.entries();
+        if (entries.isEmpty()) {
+            screen.addView(hint("Nothing is blocked."));
+            return;
+        }
+        screen.addView(hint("Tap an entry to remove it, then pull to refresh in YouTube."));
+        for (String[] entry : entries) {
+            Button item = new Button(this);
+            item.setText((entry[0].startsWith("c|") ? "Channel: " : "Video: ") + entry[1]);
+            item.setOnClickListener(new Unblock(entry[0]));
+            screen.addView(item);
+        }
+    }
+
+    private static final class Unblock implements View.OnClickListener {
+        private final String key;
+
+        Unblock(String key) {
+            this.key = key;
+        }
+
+        @Override
+        public void onClick(View view) {
+            BlockList.remove(key);
+            view.setVisibility(View.GONE);
+        }
     }
 
     private void saveButton(LinearLayout screen) {
@@ -409,6 +452,21 @@ public class SettingsActivity extends Activity {
                 "The comments follow the related videos, under a line of their own: the related "
                         + "videos then end after one page and scrolling on goes through the "
                         + "comments instead. Loading them makes a watch page a little slower.");
+
+        postsFullWidth = new CheckBox(this);
+        postsFullWidth.setText("Full-width community post text (trial)");
+        postsFullWidth.setChecked(config.getBool("posts_full_width", false));
+        option(screen, null, postsFullWidth,
+                "14 and newer: the text of a channel's post is drawn in its own block under the name, "
+                        + "from the left edge. Lines may appear between the parts of a post.");
+
+        commentsTitleIcon = new CheckBox(this);
+        commentsTitleIcon.setText("Comments title with icon");
+        commentsTitleIcon.setChecked(config.getBool("comments_title_icon", false));
+        option(screen, null, commentsTitleIcon,
+                "15.33 and newer: draws \"Comments\" with the app's header, which has an icon at the "
+                        + "top right. The app chooses the icon (it may be sliders) and the spacing "
+                        + "differs. Off uses the plain title.");
 
         renderCommentImages = new CheckBox(this);
         renderCommentImages.setText("Render all GIFs and photos in comments");
@@ -710,9 +768,9 @@ public class SettingsActivity extends Activity {
         option(screen, null, pivotCreate, "15.33.34, signed in: puts a + button in the bottom bar and removes the create icon from the top bar. Restart YouTube twice after changing it.");
 
         shortsShelf = new CheckBox(this);
-        shortsShelf.setText("Shorts shelf on Home");
+        shortsShelf.setText("Shorts shelves");
         shortsShelf.setChecked(config.getBool("shorts_shelf", true));
-        option(screen, null, shortsShelf, "16.01 and newer: a row of Shorts under the first video on Home. Pull to refresh Home after changing it.");
+        option(screen, null, shortsShelf, "16.01 and newer: a row of Shorts on Home, Subscriptions, Search and the watch page. Refresh the page after changing it.");
 
         headerCreate = new CheckBox(this);
         headerCreate.setText("Enable create button on header");
@@ -747,6 +805,20 @@ public class SettingsActivity extends Activity {
         darkTheme.setText("Dark theme icon colors");
         darkTheme.setChecked(config.getBool("dark_theme", false));
         option(screen, null, darkTheme, "Makes proxy-drawn icons white in dark mode and black in light theme.");
+
+        lightCommentsText = new CheckBox(this);
+        lightCommentsText.setText("Light comments text (dark theme)");
+        lightCommentsText.setChecked(config.getBool("comments_light_text", true));
+        option(screen, null, lightCommentsText, "Light grey comments title and preview under the video. Turn off if you use the light theme.");
+        commentsFollowTheme = new CheckBox(this);
+        commentsFollowTheme.setText("Comment preview follows app theme (15.x-17.x)");
+        commentsFollowTheme.setChecked(config.getBool("comments_follow_theme", true));
+        option(screen, null, commentsFollowTheme, "Comment preview text uses the app's own light or dark colour. Overrides the light comments text option on these versions.");
+
+        creatorHeart = new CheckBox(this);
+        creatorHeart.setText("Creator heart on comments (17.x)");
+        creatorHeart.setChecked(config.getBool("comments_creator_heart", true));
+        option(screen, null, creatorHeart, "Shows the heart with the creator's picture next to the reply icon on hearted comments. Not tested on a device; turn off if comments stop loading.");
 
         ownButtonStyle = new EditText(this);
         ownButtonStyle.setSingleLine(true);
@@ -783,6 +855,8 @@ public class SettingsActivity extends Activity {
         }
         if (WATCH.equals(category)) {
             config.setBool("show_comments", comments.isChecked());
+            config.setBool("posts_full_width", postsFullWidth.isChecked());
+            config.setBool("comments_title_icon", commentsTitleIcon.isChecked());
             config.setBool("show_captions", captions.isChecked());
             config.setBool("ryd_enabled", ryd.isChecked());
             config.setBool("preload", preload.isChecked());
@@ -800,6 +874,9 @@ public class SettingsActivity extends Activity {
             config.setString("desc_header_type", HEADER_VALUES[descHeader.getSelectedItemPosition()]);
             config.setBool("subs_channel_shelf", subsShelf.isChecked());
             config.setBool("dark_theme", darkTheme.isChecked());
+            config.setBool("comments_light_text", lightCommentsText.isChecked());
+            config.setBool("comments_follow_theme", commentsFollowTheme.isChecked());
+            config.setBool("comments_creator_heart", creatorHeart.isChecked());
             config.setInt("own_button_style", parseInt(ownButtonStyle.getText().toString(), 20, 0, 38));
             config.setInt("style_finder_page", parseInt(styleFinder.getText().toString(), 0, 0, 3));
         }

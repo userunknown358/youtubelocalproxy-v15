@@ -450,7 +450,14 @@ public class VideoRedirectEndpoint implements Endpoint {
             }
             String type = conn.getContentType();
             if (type == null) type = "video/mp4";
-            long length = conn.getContentLengthLong();
+            // getContentLengthLong() is API 24; the header works on every version.
+            long length = -1;
+            try {
+                String header = conn.getHeaderField("Content-Length");
+                if (header != null) length = Long.parseLong(header.trim());
+            } catch (NumberFormatException ignored) {
+                // Unreadable length: send the stream chunked.
+            }
             RelayStream body = new RelayStream(conn.getInputStream(), conn);
             NanoHTTPD.Response.IStatus status = code == 206
                     ? NanoHTTPD.Response.Status.PARTIAL_CONTENT : NanoHTTPD.Response.Status.OK;

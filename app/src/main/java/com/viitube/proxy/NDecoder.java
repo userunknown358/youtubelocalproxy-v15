@@ -42,8 +42,9 @@ final class NDecoder {
         if (System.currentTimeMillis() - failedAt < 60000) return "";
         try {
             if (!id.equals(playerId)) {
+                // id is a player hash, or a hash followed by the path of another variant.
                 String js = download("https://www.youtube.com/s/player/" + id
-                        + "/player_ias.vflset/en_US/base.js");
+                        + (id.indexOf('/') < 0 ? "/player_ias.vflset/en_US/base.js" : ""));
                 if (js.isEmpty()) throw new java.io.IOException("player script not fetched");
                 playerJs = js;
                 playerId = id;

@@ -54,6 +54,20 @@ public final class HeaderButtonProto extends ProtoMessage {
         this.label = null;
     }
 
+    /** A text button that opens one of the proxy's own browse pages. */
+    public static HeaderButtonProto browse(VideoListProto.TextRuns text, int style, String browseId) {
+        return new HeaderButtonProto(text, style, browseId, true);
+    }
+
+    private HeaderButtonProto(VideoListProto.TextRuns text, int style, String browseId, boolean browse) {
+        this.text = text;
+        this.url = null;
+        this.style = style;
+        this.iconType = 0;
+        this.browseId = browseId;
+        this.label = null;
+    }
+
     private HeaderButtonProto(int iconType, String browseId, String label) {
         this.text = null;
         this.url = null;
@@ -94,6 +108,12 @@ public final class HeaderButtonProto extends ProtoMessage {
                 ProtoWriter navigation = new ProtoWriter();
                 navigation.writeBytes(URL_ENDPOINT, urlEndpoint.toByteArray());
                 button.writeBytes(9, navigation.toByteArray());   // navigationEndpoint
+            } else if (browseId != null) {
+                ProtoWriter browse = new ProtoWriter();
+                browse.writeString(2, browseId);
+                ProtoWriter endpoint = new ProtoWriter();
+                endpoint.writeBytes(BROWSE_ENDPOINT, browse.toByteArray());
+                button.writeBytes(9, endpoint.toByteArray());
             }
         } else {
             ProtoWriter icon = new ProtoWriter();

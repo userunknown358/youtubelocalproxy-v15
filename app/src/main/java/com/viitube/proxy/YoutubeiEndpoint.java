@@ -378,6 +378,12 @@ public class YoutubeiEndpoint implements Endpoint {
                                 ch.datasyncId = dsTok.optString("token", "");
                                 break;
                             }
+                            // The other spelling youtube.com uses for the same token.
+                            JSONObject syncTok = tok.optJSONObject("datasyncIdToken");
+                            if (syncTok != null && !syncTok.optString("datasyncIdToken", "").isEmpty()) {
+                                ch.datasyncId = syncTok.optString("datasyncIdToken", "");
+                                break;
+                            }
                             JSONObject nameTok = tok.optJSONObject("accountNameToken");
                             if (nameTok != null && ch.datasyncId.isEmpty()) {
                                 ch.datasyncId = nameTok.optString("token", "");
@@ -840,11 +846,11 @@ public class YoutubeiEndpoint implements Endpoint {
         return bar.toByteArray();
     }
 
-    /** urlEndpoint (ext 49548181): {url = 1}. */
+    /** urlEndpoint (ext 49679253): {url = 1}. */
     static byte[] urlEndpoint(String url) {
         ProtoWriter u = new ProtoWriter();
         u.writeString(1, url);
-        return bytesField(49548181, u.toByteArray());
+        return bytesField(49679253, u.toByteArray());
     }
 
     private static final String PROXY_BASE = "http://127.0.0.1:8080/proxy/";
@@ -901,7 +907,7 @@ public class YoutubeiEndpoint implements Endpoint {
      * The account's own channel id: its handle from youtube.com's account list, resolved once to
      * the channel's id and kept.
      */
-    private static String ownChannel(Config config) {
+    static String ownChannel(Config config) {
         String channel = YouTubeAuth.ownChannel();
         if (!channel.isEmpty()) return channel;
         try {
@@ -1140,6 +1146,11 @@ public class YoutubeiEndpoint implements Endpoint {
         return TvResponses.browse(list);
     }
 
+    private static NanoHTTPD.Response blockedChannel() {
+        return NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.BAD_REQUEST, "text/plain",
+                "400: channel blocked");
+    }
+
     private NanoHTTPD.Response browse(BareAndroidRequestProto.Root request, NanoHTTPD.IHTTPSession session,
                                       Config config, Context context) throws Exception {
         String id = request.getBrowseId();
@@ -1182,6 +1193,20 @@ public class YoutubeiEndpoint implements Endpoint {
             return NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.BAD_REQUEST, "text/plain",
                     "400: channel settings are not implemented yet");
         }
+
+        // The channel header's Block button. A blocked channel's page, its tabs included, answers
+        // HTTP 400, which the app shows as "There was a problem with the server [400]". Unblocking
+        // is in the proxy: Settings > Blocked.
+        // Know the account's own channel first: it is exempt from blocking.
+        if (YouTubeAuth.signedIn() && (id.startsWith("UC") || id.startsWith(BlockList.BLOCK_PAGE))) {
+            ownChannel(config);
+        }
+        if (id.startsWith(BlockList.BLOCK_PAGE)) {
+            String channel = id.substring(BlockList.BLOCK_PAGE.length());
+            BlockList.blockChannel(channel, BlockList.nameOf(channel));
+            return blockedChannel();
+        }
+        if (id.startsWith("UC") && BlockList.channelBlocked(id, "")) return blockedChannel();
 
         // A tapped Home chip: its own videos, with the chip bar kept and that chip selected.
         YoutubeiResponses.ACTIVE_CHIP.set("");
@@ -1336,22 +1361,37 @@ public class YoutubeiEndpoint implements Endpoint {
                 videos = popular(gl, "", 40, config);
             }
             boolean feedCards = AppVersion.current().hasWideVideoCards();
-            // v86: chips All / Shorts over the list (15.33+ draws chip rows); Shorts keeps the videos
-            // of at most a minute (the Subscriptions feed has no Shorts-only variant).
-            boolean subsChips = feedCards && AppVersion.current().atLeast(15, 33);
-            boolean subsShorts = subsChips
-                    && InnertubeEndpoint.SHORTS_BROWSE_PARAMS.equals(request.getParams());
-            if (subsShorts) videos = InnertubeEndpoint.onlyShorts(videos);
+            // v89: the Shorts shelf shows only the subscribed channels' Shorts.
+            List<InnertubeEndpoint.Video> shorts = new ArrayList<InnertubeEndpoint.Video>();
+            if (feedCards && YoutubeiResponses.shortsShelfEnabled() && YouTubeAuth.signedIn()) {
+                java.util.Set<String> subscribed = new java.util.LinkedHashSet<String>();
+                for (String[] channel : InnertubeEndpoint.subscribedChannels(config)) {
+                    subscribed.add(channel[0]);
+                }
+                // Channels that uploaded lately (they are in the feed) are asked first.
+                java.util.Set<String> ids = new java.util.LinkedHashSet<String>();
+                if (videos != null) {
+                    for (InnertubeEndpoint.Video v : videos) {
+                        if (subscribed.contains(v.channelId)) ids.add(v.channelId);
+                    }
+                }
+                ids.addAll(subscribed);
+                shorts = InnertubeEndpoint.channelShorts(new ArrayList<String>(ids), config);
+                if (videos != null) {
+                    videos = new ArrayList<InnertubeEndpoint.Video>(videos);
+                    removeShorts(videos, shorts);
+                }
+            }
             List<String[]> channelBar = YouTubeAuth.signedIn() ? InnertubeEndpoint.subscribedChannels(config) : null;
             try {
-                if (subsChips) YoutubeiResponses.EXTRA_CHIP_ROW.set(YoutubeiResponses.subscriptionsChipRow(subsShorts));
+                if (!shorts.isEmpty()) YoutubeiResponses.LIST_SHELF.set(YoutubeiResponses.shortsShelf(shorts));
                 byte[] answer = YoutubeiResponses.videoList("FEsubscriptions", "Subscriptions", videos, now,
                         feedCards, feedCards ? feedAvatars(videos, config) : NO_AVATARS, channelBar,
                         AppVersion.current().atLeast(15, 33)
                                 && config != null && config.getBool("subs_channel_shelf", false));
                 return protobuf(answer);
             } finally {
-                YoutubeiResponses.EXTRA_CHIP_ROW.remove();
+                YoutubeiResponses.LIST_SHELF.remove();
             }
         }
         if (id.equals(YoutubeiResponses.ALL_CHANNELS) && YouTubeAuth.signedIn()) {
@@ -2002,23 +2042,6 @@ public class YoutubeiEndpoint implements Endpoint {
         // The apps send the continuation of the related videos in the /next request's field 8.
         String continuation = request.getNextContinuation().isEmpty()
                 ? request.getContinuation() : request.getNextContinuation();
-        if (continuation.startsWith(InnertubeEndpoint.RELATED_CHIP + "shorts:")) {
-            // v86: the watch page's Shorts chip: this video's related list reduced to Shorts,
-            // or the recent Shorts when it has none.
-            String chipVideoId = continuation.substring((InnertubeEndpoint.RELATED_CHIP + "shorts:").length());
-            List<InnertubeEndpoint.Video> shorts = new ArrayList<InnertubeEndpoint.Video>();
-            try {
-                if (InnertubeEndpoint.isValidVideoId(chipVideoId)) {
-                    shorts = InnertubeEndpoint.onlyShorts(
-                            InnertubeEndpoint.watchPage(chipVideoId, 40, config, context).related);
-                }
-            } catch (Exception e) {
-                android.util.Log.i(TAG, "Related Shorts unavailable: " + e);
-            }
-            if (shorts.isEmpty()) shorts = InnertubeEndpoint.onlyShorts(InnertubeEndpoint.recentShorts(config));
-            fillRelatedAvatars(shorts, config);
-            return protobuf(YoutubeiResponses.relatedChipContinuation(shorts, System.currentTimeMillis()));
-        }
         if (continuation.startsWith(InnertubeEndpoint.RELATED_CHIP)) {
             List<InnertubeEndpoint.Video> videos = InnertubeEndpoint.chipFeed("next",
                     continuation.substring(InnertubeEndpoint.RELATED_CHIP.length()), 20, config, null);
@@ -2095,7 +2118,7 @@ public class YoutubeiEndpoint implements Endpoint {
         } catch (IOException e) {
             android.util.Log.i(TAG, "next request without playlist fields: " + e);
         }
-        String key = "next_" + videoId + "_rc66" + (slim ? "_v12" : "") + (withComments ? "_c3" : "")
+        String key = "next_" + videoId + (YoutubeiResponses.shortsShelfEnabled() ? "_rc90s" : "_rc90") + (slim ? "_v12" : "") + (withComments ? "_c3" : "")
                 + (version >= 14 ? "_v14" : "")
                 // 15.33's watch page has the app's own Download button: a different answer.
                 // m3 switches 16.x to the shared 17.x watch-page layout.
@@ -2204,7 +2227,7 @@ public class YoutubeiEndpoint implements Endpoint {
         int offset = forcedReload ? 0 : tokenOffset(token);
         boolean newest = NEWEST_COMMENTS_TOKEN.equals(token[0]);
         boolean renderCommentImages = AppVersion.current().atLeast(15, 33);
-        String key = "comments_v2_" + videoId + "_" + offset + "_" + token[0]
+        String key = "comments_v8_" + videoId + "_" + offset + "_" + token[0]
                 + (YouTubeAuth.signedIn() ? "_a" : "")
                 + (renderCommentImages ? "_images" : "_filenames");
         byte[] cached = forcedReload ? null : cached(context, key, 15L * 60 * 1000);
@@ -2239,7 +2262,12 @@ public class YoutubeiEndpoint implements Endpoint {
                 && InnertubeEndpoint.commentsMessage(videoId).isEmpty()) {
             answer = YoutubeiResponses.commentsZeroState(reload, inSection, videoId, newest);
         }
-        if (!page.isEmpty() || reloadEpoch != 0L) {
+        // An answer that still has a "@handle" is not kept, so the next open tries the name again.
+        boolean handles = false;
+        if (AppVersion.current().atLeast(16, 1)) {
+            for (InnertubeEndpoint.Comment comment : page) handles |= comment.author.startsWith("@");
+        }
+        if (!handles && !page.isEmpty() || reloadEpoch != 0L) {
             // If another write arrived while this page was being fetched, it must not replace the
             // newer invalidation with an older response. Empty first pages are also durable: they
             // need to clear a successful deletion's refresh marker rather than refetch forever.
@@ -2258,6 +2286,8 @@ public class YoutubeiEndpoint implements Endpoint {
 
     /** Reads the comments after the ones just sent into the cache; nobody waits for it. */
     private static final class CommentsPrefetch implements Runnable {
+        /** Worker threads do not have the request's app version: taken along. */
+        private final AppVersion version = AppVersion.current();
         private final String videoId;
         private final int limit;
         private final boolean newest;
@@ -2272,6 +2302,7 @@ public class YoutubeiEndpoint implements Endpoint {
 
         @Override
         public void run() {
+            AppVersion.set(version);
             try {
                 InnertubeEndpoint.comments(videoId, limit, config, newest);
             } catch (Exception e) {
@@ -2281,6 +2312,8 @@ public class YoutubeiEndpoint implements Endpoint {
     }
 
     private static final class CommentsTask implements Callable<List<InnertubeEndpoint.Comment>> {
+        /** Worker threads do not have the request's app version: taken along. */
+        private final AppVersion version = AppVersion.current();
         private final String videoId;
         private final int limit;
         private final Config config;
@@ -2293,6 +2326,7 @@ public class YoutubeiEndpoint implements Endpoint {
 
         @Override
         public List<InnertubeEndpoint.Comment> call() throws Exception {
+            AppVersion.set(version);
             List<InnertubeEndpoint.Comment> comments;
             try {
                 comments = InnertubeEndpoint.comments(videoId, limit, config);
@@ -2498,6 +2532,10 @@ public class YoutubeiEndpoint implements Endpoint {
             return protobuf(YoutubeiResponses.player(info));
         }
         info.videoId = videoId;
+        if (BlockList.videoBlocked(videoId)) {
+            info.error = "This video is unavailable";
+            return protobuf(YoutubeiResponses.player(info));
+        }
         JSONObject player;
         try {
             player = PlayerLookup.fetchPlaybackPlayer(videoId, config, "360p");
@@ -2551,9 +2589,12 @@ public class YoutubeiEndpoint implements Endpoint {
         // (about 17 fragments a minute, a few seconds each over the phone's link). Past
         // MUX_MAX_SECONDS that takes longer than the app waits: it freezes on the spinner and
         // then shows a black screen. Such videos are played from the direct 360p file only.
-        boolean tooLongToMux = info.lengthSeconds > MUX_MAX_SECONDS && small != null;
+        // The account's own private video has only the signed 360p file: the muxer's clients
+        // are not signed in and instances cannot see it.
+        boolean tooLongToMux = small != null && (info.lengthSeconds > MUX_MAX_SECONDS
+                || PlayerLookup.isOwnPrivate(videoId));
         if (tooLongToMux && !"360p".equals(mode)) {
-            android.util.Log.i(TAG, videoId + ": " + info.lengthSeconds + "s, too long to mux, 360p only");
+            android.util.Log.i(TAG, videoId + ": " + info.lengthSeconds + "s, private or too long to mux, 360p only");
             info.formats.add(small);
         } else if (withInstance && "select".equals(mode)) {
             // Every quality the instance has, climbing from 144p. The apps sort the formats and
@@ -2688,6 +2729,17 @@ public class YoutubeiEndpoint implements Endpoint {
         return matches;
     }
 
+    /** Takes out of a list what its Shorts shelf already shows. */
+    private static void removeShorts(List<InnertubeEndpoint.Video> videos,
+                                     List<InnertubeEndpoint.Video> shorts) {
+        for (java.util.Iterator<InnertubeEndpoint.Video> it = videos.iterator(); it.hasNext(); ) {
+            String id = it.next().id;
+            for (InnertubeEndpoint.Video s : shorts) {
+                if (s.id.equals(id)) { it.remove(); break; }
+            }
+        }
+    }
+
     private NanoHTTPD.Response search(byte[] body, Config config, Context context) throws Exception {
         AndroidSearchRequestProto.Root request;
         try {
@@ -2702,14 +2754,17 @@ public class YoutubeiEndpoint implements Endpoint {
         boolean continuation = parts != null && SEARCH_TOKEN.equals(parts[0]);
         String query;
         int offset;
-        boolean shortsSearch = false;
+        List<String> chosen = new ArrayList<String>();
+        String filters = "";
         if (continuation) {
             query = parts[2];
-            offset = tokenOffset(parts);
-            if (query.startsWith(InnertubeEndpoint.SHORTS_QUERY_PREFIX)) {
-                shortsSearch = true;
-                query = query.substring(InnertubeEndpoint.SHORTS_QUERY_PREFIX.length());
+            // "\u0001params\u0001query" for a filtered search.
+            if (query.startsWith("\u0001")) {
+                int end = query.indexOf('\u0001', 1);
+                filters = query.substring(1, end);
+                query = query.substring(end + 1);
             }
+            offset = tokenOffset(parts);
         } else if (!request.getContinuation().isEmpty()) {
             // A token from somewhere else; an empty answer ends the list instead of showing an error.
             android.util.Log.i(TAG, "No answer for this search continuation");
@@ -2732,38 +2787,50 @@ public class YoutubeiEndpoint implements Endpoint {
                         new ArrayList<InnertubeEndpoint.SearchPlaylist>(),
                         System.currentTimeMillis(), ""));
             }
-            shortsSearch = new String(body, "ISO-8859-1").contains(InnertubeEndpoint.SHORTS_SEARCH_PARAMS);
-            offset = request.hasParams() && !shortsSearch ? Math.max(0, request.getParams().getIndex()) : 0;
+            offset = request.hasParams() ? Math.max(0, request.getParams().getIndex()) : 0;
+            chosen = SearchFilters.chosen(body);
+            filters = SearchFilters.params(chosen);
             // What is searched for is what the home feed is built out of later on.
             TasteProfile.get(context).rememberSearch(query);
         }
-        // v86: chips All / Shorts over the first page (15.33+); Shorts = the results of at most a minute.
-        boolean searchChips = !continuation && AppVersion.current().atLeast(15, 33)
-                && AppVersion.current().hasWideVideoCards();
+        // v87: a Shorts shelf on the first page.
+        boolean searchShelf = !continuation && filters.isEmpty() && AppVersion.current().hasWideVideoCards()
+                && YoutubeiResponses.shortsShelfEnabled();
         String key = "search_" + query + "_" + offset + (continuation ? "_more" : "")
                 + (AppVersion.current().hasWideVideoCards() ? "_w3" : "")
-                + (shortsSearch ? "_shorts" : "") + (searchChips ? "_chips" : "");
+                + (searchShelf ? "_shelf87" : "")
+                + "_f90" + filters;
+        String searched = filters.isEmpty() ? query : query + "\u0001" + filters;
+        boolean filterMenu = !continuation && AppVersion.current().atLeast(15, 0);
         byte[] cached = cached(context, key, 30L * 60 * 1000);
         if (cached != null) return protobuf(cached);
         InnertubeEndpoint.SearchPage page = InnertubeEndpoint.searchPage(
-                shortsSearch ? query + " #shorts" : query, offset + 1, PAGE_SIZE, config, context);
+                searched, offset + 1, PAGE_SIZE, config, context);
         List<InnertubeEndpoint.Video> videos = InnertubeEndpoint.completeFeedVideos(page.videos);
-        if (shortsSearch) videos = InnertubeEndpoint.onlyShorts(videos);
+        List<InnertubeEndpoint.Video> shorts = new ArrayList<InnertubeEndpoint.Video>();
+        if (searchShelf) {
+            shorts = InnertubeEndpoint.searchShorts(query, config);
+            videos = new ArrayList<InnertubeEndpoint.Video>(videos);
+            removeShorts(videos, shorts);
+        }
         // Entries that were skipped still count, so the next page starts after them.
         String next = page.videos.isEmpty() ? ""
                 : nextToken(SEARCH_TOKEN, offset, page.videos.size(), page.hasMore,
-                        shortsSearch ? InnertubeEndpoint.SHORTS_QUERY_PREFIX + query : query);
+                        filters.isEmpty() ? query : "\u0001" + filters + "\u0001" + query);
         long now = System.currentTimeMillis();
         byte[] answer;
         try {
-            if (searchChips) YoutubeiResponses.SEARCH_CHIP_ROW.set(YoutubeiResponses.searchChipRow(query, shortsSearch));
+            if (!shorts.isEmpty()) YoutubeiResponses.LIST_SHELF.set(YoutubeiResponses.shortsShelf(shorts));
             answer = continuation ? YoutubeiResponses.searchContinuation(videos, now, next)
-                    : YoutubeiResponses.search(videos, shortsSearch
-                            ? new ArrayList<InnertubeEndpoint.SearchChannel>() : page.channels,
-                            shortsSearch ? new ArrayList<InnertubeEndpoint.SearchPlaylist>() : page.playlists,
-                            now, next);
+                    : YoutubeiResponses.search(videos, page.channels, page.playlists, now, next);
         } finally {
-            YoutubeiResponses.SEARCH_CHIP_ROW.remove();
+            YoutubeiResponses.LIST_SHELF.remove();
+        }
+        if (filterMenu) {
+            byte[] header = SearchFilters.header(chosen);
+            byte[] both = java.util.Arrays.copyOf(answer, answer.length + header.length);
+            System.arraycopy(header, 0, both, answer.length, header.length);
+            answer = both;
         }
         if (!videos.isEmpty()) store(context, key, answer);
         return protobuf(answer);
@@ -3037,7 +3104,7 @@ public class YoutubeiEndpoint implements Endpoint {
     static void invalidateCommentAnswers(final Context context, final String videoId) {
         if (videoId == null || !InnertubeEndpoint.isValidVideoId(videoId)) return;
         InnertubeEndpoint.invalidateComments(videoId);
-        final String commentsPrefix = "comments_v2_" + videoId + "_";
+        final String commentsPrefix = "comments_v8_" + videoId + "_";
         final String watchPrefix = "next_" + videoId + "_";
         // Same lock order as storeForVideo: an old request cannot put a stale answer back in
         // memory after this invalidation has cleared it.
@@ -3100,7 +3167,7 @@ public class YoutubeiEndpoint implements Endpoint {
                     continue;
                 }
                 String videoId = entry.getKey();
-                if (key.startsWith("comments_v2_" + videoId + "_")
+                if (key.startsWith("comments_v8_" + videoId + "_")
                         || key.startsWith("next_" + videoId + "_")) return true;
             }
         }
@@ -3110,7 +3177,8 @@ public class YoutubeiEndpoint implements Endpoint {
     private static byte[] cached(Context context, String key, long maxAgeMs) {
         synchronized (MEMORY) {
             Object[] entry = MEMORY.get(key);
-            if (entry != null && System.currentTimeMillis() - (Long) entry[1] < maxAgeMs) {
+            if (entry != null && System.currentTimeMillis() - (Long) entry[1] < maxAgeMs
+                    && (Long) entry[1] > BlockList.changedAt()) {
                 return (byte[]) entry[0];
             }
         }
@@ -3118,7 +3186,7 @@ public class YoutubeiEndpoint implements Endpoint {
         // write-triggered refresh is pending, even if the delete worker has not run yet.
         if (cacheKeyHasPendingCommentWrite(key)) return null;
         java.io.File file = HttpClient.cacheFile(context.getCacheDir(), ANSWER_CACHE, key);
-        if (!HttpClient.isFresh(file, maxAgeMs)) return null;
+        if (!HttpClient.isFresh(file, maxAgeMs) || file.lastModified() < BlockList.changedAt()) return null;
         try {
             byte[] answer = HttpClient.readBytes(file);
             synchronized (MEMORY) {

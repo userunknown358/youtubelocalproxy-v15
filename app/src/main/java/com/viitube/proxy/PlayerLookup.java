@@ -22,6 +22,8 @@ public class PlayerLookup {
     private static final String WEB_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36,gzip(gfe)";
+    private static final String TV_USER_AGENT =
+        "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version";
 
 
     private static final PlayerProfile[] PLAYBACK_PROFILES = {
@@ -45,9 +47,40 @@ public class PlayerLookup {
     private static final PlayerProfile SIGNED_WEB_PROFILE = new PlayerProfile("WEB",
         "2.20260722.01.00", WEB_USER_AGENT, "1", "DESKTOP", "Windows", "10.0", "", "", "", 0);
 
-    /** Part of every cache key: answers made with and without the session never mix. */
+    /**
+     * The signed-in TV client, asked before the browser one for a video the others refused. It
+     * needs no proof-of-origin token. Values follow yt-dlp's "tv_downgraded".
+     */
+    private static final PlayerProfile SIGNED_TV_PROFILE = new PlayerProfile("TVHTML5",
+        "5.20260707", TV_USER_AGENT, "7", "", "", "", "", "", "", 0);
+
+    /** Videos the signed-in account was told are private (its own, or shared with it). */
+    private static final java.util.Set<String> PRIVATE_VIDEOS =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+
+    static boolean isOwnPrivate(String videoId) {
+        return YouTubeAuth.signedIn() && PRIVATE_VIDEOS.contains(videoId);
+    }
+
+    private static boolean isPrivate(JSONObject player) {
+        JSONObject details = player == null ? null : player.optJSONObject("videoDetails");
+        return details != null && details.optBoolean("isPrivate", false);
+    }
+
+    private static JSONObject found(String videoId, JSONObject player) {
+        if (isPrivate(player)) PRIVATE_VIDEOS.add(videoId);
+        return player;
+    }
+
+    /** Part of every cache key: sessionless, and each channel's, answers never mix. */
     private static String authTag() {
-        return YouTubeAuth.signedIn() ? ":a" : "";
+        return YouTubeAuth.signedIn()
+                ? ":a" + Integer.toHexString(YouTubeAuth.datasyncId().hashCode()) : "";
+    }
+
+    private static boolean signedTvLink(String url) {
+        String version = queryParam(url, "cver");
+        return "TVHTML5".equals(queryParam(url, "c")) && version != null && version.startsWith("5.");
     }
 
     /**
@@ -57,6 +90,7 @@ public class PlayerLookup {
      */
     static String streamUserAgent(String url) {
         String client = queryParam(url, "c");
+        if (signedTvLink(url)) return TV_USER_AGENT;
         if ("ANDROID".equals(client)) return ANDROID_USER_AGENT;
         if ("IOS".equals(client)) return IOS_USER_AGENT;
         if ("ANDROID_VR".equals(client)) {
@@ -215,9 +249,10 @@ public class PlayerLookup {
     private static String decodeN(String url) {
         String client = queryParam(url, "c");
         String n = queryParam(url, "n");
+        boolean tv = signedTvLink(url);
         if (client == null || n == null || DECODED_N.contains(n)
-                || !(client.startsWith("WEB") || client.equals("MWEB"))) return url;
-        String solved = NDecoder.solve(tokenContext, playerHash, "n", n);
+                || !(tv || client.startsWith("WEB") || client.equals("MWEB"))) return url;
+        String solved = NDecoder.solve(tokenContext, tv ? tvPlayer() : playerHash, "n", n);
         if (solved.isEmpty()) return url;
         DECODED_N.add(solved);
         try {
@@ -225,6 +260,32 @@ public class PlayerLookup {
         } catch (Exception e) {
             return url;
         }
+    }
+
+    /** The player variant the TV client's timestamp and challenges belong to. */
+    private static final String TV_PLAYER_PATH = "/player_ias_tcl.vflset/en_US/base.js";
+    private static String tvTimestamp = "";
+    private static String tvTimestampHash = "";
+
+    private static String tvPlayer() {
+        return playerHash.isEmpty() ? "" : playerHash + TV_PLAYER_PATH;
+    }
+
+    private static synchronized String tvSignatureTimestamp(Config config) {
+        signatureTimestamp(config); // learns playerHash
+        String hash = playerHash;
+        if (hash.isEmpty() || hash.equals(tvTimestampHash)) return tvTimestamp;
+        try {
+            String found = HttpClient.findInUrl("https://www.youtube.com/s/player/" + hash
+                    + TV_PLAYER_PATH, SIGNATURE_TIMESTAMP, WEB_USER_AGENT);
+            if (!found.isEmpty()) {
+                tvTimestamp = found;
+                tvTimestampHash = hash;
+            }
+        } catch (Exception error) {
+            android.util.Log.w("PlayerLookup", "No TV signature timestamp: " + error);
+        }
+        return tvTimestamp;
     }
 
     static synchronized String signatureTimestamp(Config config) {
@@ -374,8 +435,10 @@ public class PlayerLookup {
         JSONObject client = payload.getJSONObject("context").getJSONObject("client");
         client.put("clientScreen", "WATCH")
                 .put("originalUrl", "https://www.youtube.com/watch?v=" + videoId);
-        JSONObject metadata = slimMetadata(InnertubeEndpoint.requestFast("player", payload, config));
-        if (metadata.optJSONObject("videoDetails") != null) {
+        JSONObject response = InnertubeEndpoint.requestFast("player", payload, config);
+        JSONObject metadata = slimMetadata(response);
+        // A private video's details are not kept: they would outlive a sign-out.
+        if (metadata.optJSONObject("videoDetails") != null && !isPrivate(response)) {
             rememberMetadata(videoId, metadata);
             if (cache != null) {
                 try { HttpClient.writeFile(cache, metadata.toString()); }
@@ -487,13 +550,13 @@ public class PlayerLookup {
         synchronized (PLAYER_CACHE) {
             web = PLAYER_CACHE.get("player:" + videoId + ":en" + authTag());
         }
-        if (web != null && findModeUrl(web, mode) != null) return web;
+        if (web != null && findModeUrl(web, mode) != null) return found(videoId, web);
         for (PlayerProfile profile : PLAYBACK_PROFILES) {
             if (profileDown(profile)) continue;
             try {
                 JSONObject candidate = fetchProfilePlayer(videoId, config, profile);
                 latest = candidate;
-                if (findModeUrl(candidate, mode) != null) return candidate;
+                if (findModeUrl(candidate, mode) != null) return found(videoId, candidate);
             } catch (Exception error) {
                 lastError = error;
                 profileFailed(profile, error);
@@ -501,17 +564,22 @@ public class PlayerLookup {
                         + " player profile failed: " + error.getMessage());
             }
         }
-        // A private video of the signed-in account: the app clients above are refused with
-        // LOGIN_REQUIRED, so the browser clients are asked again with the session on the request.
+        // A private video of the signed-in account: the clients above that carry no session are
+        // refused with LOGIN_REQUIRED, so signed clients are asked: TV first, then the browser.
         if (YouTubeAuth.signedIn() && !hasUrl(latest, mode)) {
-            try {
-                JSONObject candidate = fetchProfilePlayer(videoId, config, SIGNED_WEB_PROFILE);
-                if (findModeUrl(candidate, mode) != null) return candidate;
-                if (latest == null || !"OK".equals(status(latest))) latest = candidate;
-            } catch (Exception error) {
-                lastError = error;
-                android.util.Log.w("PlayerLookup", "Signed WEB player profile failed: "
-                        + error.getMessage());
+            for (PlayerProfile profile : new PlayerProfile[]{SIGNED_TV_PROFILE, SIGNED_WEB_PROFILE}) {
+                try {
+                    JSONObject candidate = fetchProfilePlayer(videoId, config, profile);
+                    found(videoId, candidate);
+                    if (findModeUrl(candidate, mode) != null) return candidate;
+                    android.util.Log.w("PlayerLookup", "Signed " + profile.name + " player of "
+                            + videoId + ": " + status(candidate) + ", no usable stream");
+                    if (latest == null || !"OK".equals(status(latest))) latest = candidate;
+                } catch (Exception error) {
+                    lastError = error;
+                    android.util.Log.w("PlayerLookup", "Signed " + profile.name
+                            + " player profile failed: " + error.getMessage());
+                }
             }
         }
         if (web == null) {
@@ -556,7 +624,8 @@ public class PlayerLookup {
                 // The token belongs to one visitor, so when one is minted every request carries
                 // that same visitor id; otherwise nothing changes from what worked before.
                 boolean minting = PoTokenMinter.supported(config);
-                String visitor = "ANDROID_VR".equals(profile.name)
+                boolean signedTv = profile == SIGNED_TV_PROFILE;
+                String visitor = signedTv ? "" : "ANDROID_VR".equals(profile.name)
                         || (minting && (profile.name.startsWith("WEB") || "MWEB".equals(profile.name)))
                         ? freshVisitorData(config)
                         : config.getString("visitor_data", "");
@@ -583,6 +652,15 @@ public class PlayerLookup {
                                     ? "https://m.youtube.com" : "https://www.youtube.com")
                                     + "/watch?v=" + videoId);
                     String timestamp = signatureTimestamp(config);
+                    if (!timestamp.isEmpty()) {
+                        payload.put("playbackContext", new JSONObject().put("contentPlaybackContext",
+                                new JSONObject().put("html5Preference", "HTML5_PREF_WANTS")
+                                        .put("signatureTimestamp", Integer.parseInt(timestamp))));
+                    }
+                }
+                if (signedTv) {
+                    client.put("userAgent", profile.userAgent);
+                    String timestamp = tvSignatureTimestamp(config);
                     if (!timestamp.isEmpty()) {
                         payload.put("playbackContext", new JSONObject().put("contentPlaybackContext",
                                 new JSONObject().put("html5Preference", "HTML5_PREF_WANTS")
@@ -956,7 +1034,9 @@ public class PlayerLookup {
                 else if ("sp".equals(key)) signatureParameter = value;
             }
             if (signature == null && scrambled != null) {
-                String solved = NDecoder.solve(tokenContext, playerHash, "sig", scrambled);
+                String solved = NDecoder.solve(tokenContext,
+                        cipherUrl != null && signedTvLink(cipherUrl) ? tvPlayer() : playerHash,
+                        "sig", scrambled);
                 if (!solved.isEmpty()) signature = solved;
             }
             if (cipherUrl != null && signature != null) {

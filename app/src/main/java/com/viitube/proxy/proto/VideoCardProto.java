@@ -12,10 +12,11 @@ public final class VideoCardProto extends ProtoMessage {
 
     /** Extension number of the renderer inside a list item. */
     public static final int EXTENSION = 120168182;
-    /** thumbnailOverlayTimeStatusRenderer, an extension of the overlay wrapper (bgjc). */
-    private static final int OVERLAY_TIME_STATUS = 115279480;
-    /** TimeStatus style DEFAULT. */
-    private static final int STYLE_DEFAULT = 1;
+    /**
+     * The time status's field in the card's overlay wrapper (17.03.38 Lakoo.k, the one Leek.V
+     * reads). 115279480 is a different member there and drew faded text beside a "LIVE" badge.
+     */
+    private static final int OVERLAY_TIME_STATUS = 121720768;
 
     private VideoListProto.Thumbnails mThumbnail;
     private VideoListProto.TextRuns mTitle;
@@ -23,6 +24,9 @@ public final class VideoCardProto extends ProtoMessage {
     private VideoListProto.TextRuns mDetails;
     private VideoListProto.NavigationData mNavigation;
     private VideoListProto.TextRuns mDuration;
+    private int mPercentWatched;
+    /** The resume-playback overlay {percent = 1}: 17.03.38 Lakoo.f, drawn by Lizn.t. */
+    private static final int OVERLAY_RESUME_PLAYBACK = 110282477;
 
     public VideoCardProto setThumbnail(VideoListProto.Thumbnails value) { mThumbnail = value; return this; }
     public VideoCardProto setTitle(VideoListProto.TextRuns value) { mTitle = value; return this; }
@@ -31,6 +35,9 @@ public final class VideoCardProto extends ProtoMessage {
     public VideoCardProto setNavigation(VideoListProto.NavigationData value) { mNavigation = value; return this; }
     /** The text of the duration badge on the thumbnail (\"3:52\"). */
     public VideoCardProto setDuration(VideoListProto.TextRuns value) { mDuration = value; return this; }
+
+    /** The app's own red progress bar under the thumbnail; 0 draws none. */
+    public VideoCardProto setPercentWatched(int value) { mPercentWatched = value; return this; }
 
     @Override
     public void writeTo(ProtoWriter writer) {
@@ -41,10 +48,18 @@ public final class VideoCardProto extends ProtoMessage {
         if (mNavigation != null) writer.writeMessage(7, mNavigation);
         if (mDuration != null) {
             ProtoWriter status = new ProtoWriter();
-            status.writeInt32(2, STYLE_DEFAULT);
-            status.writeMessage(4, mDuration);
+            // Field 1 is the badge's text. A non-zero field 2 draws LIVE instead, and the text
+            // in field 4 came out as faded text over a dark gradient, so neither is sent.
+            status.writeMessage(1, mDuration);
             ProtoWriter overlay = new ProtoWriter();
             overlay.writeBytes(OVERLAY_TIME_STATUS, status.toByteArray());
+            writer.writeBytes(12, overlay.toByteArray());
+        }
+        if (mPercentWatched > 0) {
+            ProtoWriter resume = new ProtoWriter();
+            resume.writeInt32(1, Math.min(100, mPercentWatched));
+            ProtoWriter overlay = new ProtoWriter();
+            overlay.writeBytes(OVERLAY_RESUME_PLAYBACK, resume.toByteArray());
             writer.writeBytes(12, overlay.toByteArray());
         }
     }

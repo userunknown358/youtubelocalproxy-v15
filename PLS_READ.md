@@ -3,6 +3,7 @@
 Read this first.
 
 ## Rules
+**Never modify the client APK (user rule). Changes are made in the proxy.**
 1. **Always update `HANDOFF.md` whenever you update the source.** Any change to anything under `app/`,
    `tools/`, the build files or the scripts must be reflected in `HANDOFF.md` in the same delivery: what
    changed, why, what is untested/unverified, what is still open, and any new build or environment notes.

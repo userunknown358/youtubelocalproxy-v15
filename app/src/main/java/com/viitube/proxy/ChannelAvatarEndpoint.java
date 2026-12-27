@@ -44,6 +44,9 @@ public class ChannelAvatarEndpoint implements Endpoint {
         String uri = session.getUri();
         String name = uri.substring(uri.lastIndexOf('/') + 1);
         if (name.endsWith(".png")) name = name.substring(0, name.length() - 4);
+        // "x.inset.png": the circle at the channel row's size inside the preview's larger slot.
+        boolean inset = name.endsWith(".inset");
+        if (inset) name = name.substring(0, name.length() - 6);
         String source = decode(name);
         if (source == null) return notFound();
 
@@ -58,6 +61,7 @@ public class ChannelAvatarEndpoint implements Endpoint {
                 DiskCache.put(AREA, key, png, CACHE_BYTES);
             }
         }
+        if (inset) png = inset(png);
         NanoHTTPD.Response response = NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK,
                 "image/png", new java.io.ByteArrayInputStream(png), png.length);
         response.addHeader("Cache-Control", "max-age=3600");
@@ -69,6 +73,34 @@ public class ChannelAvatarEndpoint implements Endpoint {
         String encoded = Base64.encodeToString(avatarUrl.getBytes(java.nio.charset.Charset.forName("UTF-8")),
                 Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
         return "http://127.0.0.1:8080/proxy/avatar/" + encoded + ".png";
+    }
+
+    /** A sharp copy through this endpoint; a source that is not a YouTube picture stays as it is. */
+    static String sharpUrl(String avatarUrl) {
+        if (avatarUrl.startsWith("//")) avatarUrl = "https:" + avatarUrl;
+        return allowedHost(avatarUrl) ? proxyUrl(avatarUrl) : avatarUrl;
+    }
+
+    /** {@link #sharpUrl}, drawn at the channel row's size (111 px against the slot's 139). */
+    static String insetUrl(String avatarUrl) {
+        String url = sharpUrl(avatarUrl);
+        return url.startsWith("http://127.0.0.1:8080/proxy/avatar/")
+                ? url.substring(0, url.length() - 4) + ".inset.png" : url;
+    }
+
+    /** The circle shrunk, at the left edge (as the channel avatar) and centred vertically. */
+    private static byte[] inset(byte[] png) {
+        Bitmap full = BitmapFactory.decodeByteArray(png, 0, png.length);
+        Bitmap out = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888);
+        float side = SIZE * 111f / 139f;
+        float top = (SIZE - side) / 2f;
+        new Canvas(out).drawBitmap(full, null, new android.graphics.RectF(0, top, side, top + side),
+                new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG));
+        full.recycle();
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        out.compress(Bitmap.CompressFormat.PNG, 100, bytes);
+        out.recycle();
+        return bytes.toByteArray();
     }
 
     private static NanoHTTPD.Response notFound() {

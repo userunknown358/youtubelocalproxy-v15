@@ -39,7 +39,9 @@ public class ProxyServer extends NanoHTTPD {
     }
 
     public ProxyServer(int port, Context context, Config config) {
-        super(port);
+        // Loopback only: the proxy holds a signed-in account, so nothing on the network may
+        // reach it. This covers the HTTP and the HTTPS server.
+        super("127.0.0.1", port);
         this.context = context;
         this.config = config;
         // One thread per request is what NanoHTTPD does on its own, and the apps make a lot of
@@ -88,6 +90,7 @@ public class ProxyServer extends NanoHTTPD {
         register("/art/**", new GpmEndpoint());
         register("/youtube/accounts/registerDevice", new RegisterDeviceEndpoint());
         register("/proxy/ytbt", new RegisterDeviceEndpoint());
+        register("/proxy/names", new NamesReportEndpoint());
         register("/proxy/token", new ProxyLoginEndpoint());
         register("/proxy/account", new ProxyLoginEndpoint());
         register("/proxy/signedin", new ProxyLoginEndpoint());

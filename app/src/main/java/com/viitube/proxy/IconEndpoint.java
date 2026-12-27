@@ -42,6 +42,9 @@ public class IconEndpoint implements Endpoint {
                 png = YoutubeiResponses.asset("library_folder.png");
             } else if (name.equals("subscriptions_v2.png")) {
                 png = drawSubscriptions();
+            } else if (name.equals("history_grey.png")) {
+                // For the Library's History row: one grey that reads on light and dark.
+                png = tinted(libraryIcon("history", false), 0xFF909090);
             } else if (name.equals("history.png") || name.equals("videos.png") || name.equals("purchases.png")
                     || name.equals("yt_outline_arrow_time_black_24.png")
                     || name.equals("yt_outline_my_videos_black_24.png")
@@ -320,6 +323,21 @@ public class IconEndpoint implements Endpoint {
         byte[] png = out.toByteArray();
         CATEGORIES.put(key, png);
         return png;
+    }
+
+    /** The same picture with every pixel in one colour, keeping its transparency. */
+    private static byte[] tinted(byte[] png, int colour) {
+        Bitmap source = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
+        Bitmap bitmap = Bitmap.createBitmap(source.getWidth(), source.getHeight(), Bitmap.Config.ARGB_8888);
+        Paint paint = new Paint();
+        paint.setColorFilter(new android.graphics.PorterDuffColorFilter(colour,
+                android.graphics.PorterDuff.Mode.SRC_IN));
+        new Canvas(bitmap).drawBitmap(source, 0, 0, paint);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+        source.recycle();
+        bitmap.recycle();
+        return out.toByteArray();
     }
 
     private static byte[] drawPlus(boolean dark) {

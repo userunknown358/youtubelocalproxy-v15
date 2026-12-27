@@ -8,6 +8,7 @@ public class CrashApplication extends Application {
     public void onCreate() {
         super.onCreate();
         YouTubeAuth.init(this);
+        BlockList.init(this);
         YouTubeAuth.exportData(this);
         CacheReset.clear(this);
         // A feed fans out to ten lookups at once; with the five kept connections of the default

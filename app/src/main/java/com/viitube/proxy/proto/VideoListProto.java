@@ -2739,6 +2739,13 @@ public final class VideoListProto {
             private final java.util.List<VideoListProto.VideoWithContextRenderer> mFeedVideo = new java.util.ArrayList<VideoListProto.VideoWithContextRenderer>();
             private byte[] mBackgroundPromo;
             private byte[] mCompactList;
+            private ProtoMessage mHorizontalList;
+            /** Carousel of video cards as an item-section entry (17.03.38 ahok field 88962895, class agip). */
+            public IcsContents setHorizontalList(ProtoMessage value) {
+                if (value == null) throw new NullPointerException("horizontalList");
+                mHorizontalList = value;
+                return this;
+            }
             public IcsContents setCompactList(byte[] value) {
                 if (value == null) throw new NullPointerException("compactList");
                 mCompactList = value;
@@ -2839,6 +2846,7 @@ public final class VideoListProto {
                 for (int i = 0; i < mFeedVideo.size(); i++) writer.writeMessage(89018663, mFeedVideo.get(i));
                 if (mBackgroundPromo != null) writer.writeBytes(94317419, mBackgroundPromo);
                 if (mCompactList != null) writer.writeBytes(48602820, mCompactList);
+                if (mHorizontalList != null) writer.writeMessage(88962895, mHorizontalList);
                 for (int i = 0; i < mNotification.size(); i++) writer.writeMessage(NotificationProto.CONTENTS_FIELD, mNotification.get(i));
                 for (int i = 0; i < mIconMessage.size(); i++) {
                     writer.writeBytes(ICON_MESSAGE_RENDERER_FIELD, mIconMessage.get(i));
@@ -3187,8 +3195,18 @@ public final class VideoListProto {
                                     private ProtoMessage mChipCloud;
                                     public ContentActualData setChipCloud(ProtoMessage value) { mChipCloud = value; return this; }
 
+                                    /** A list entry this class has no type for, written first. */
+                                    private int mLeadingField;
+                                    private ProtoMessage mLeading;
+                                    public ContentActualData setLeading(int field, ProtoMessage value) {
+                                        mLeadingField = field;
+                                        mLeading = value;
+                                        return this;
+                                    }
+
                                     @Override
                                     public void writeTo(ProtoWriter writer) {
+                                        if (mLeading != null) writer.writeMessage(mLeadingField, mLeading);
                                         if (mChipCloud != null) writer.writeMessage(90823135, mChipCloud);
                                         for (int i = 0; i < mSection.size(); i++) writer.writeMessage(50195462, mSection.get(i));
                                         for (int i = 0; i < mShelf.size(); i++) writer.writeMessage(51845067, mShelf.get(i));

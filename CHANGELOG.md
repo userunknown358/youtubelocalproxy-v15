@@ -1,3 +1,272 @@
+## v158 (source v89): v157 reverted (`YoutubeLocalProxy-v158.apk`, built, NOT device-tested)
+- Screenshot 85790 (v157): text first, name/time under it, icons spread to the edges = the `backstage_post` layout. I misread the branch in `Lrav.d`: the loop tests `v4 == 1` -> flag X + `ac` (backstage_post) and `v4 == 5` -> flag Y + `aa` (comment_infoline_above); so raw 5 was right for 17.03.38 and v157's "raw 1" was wrong. The v157 entry's cause text is wrong; ignore it.
+- `infolineAboveStyle()` returns 5 again. Cache key comments_v8_. versionCode 128 / 0.5.120.
+- Still open (target 85768): icons level and the reply icon without count. In 85788 (v156 look) the dislike and reply icons sit about 3-4 dp lower than like; the target's like is the filled (selected) icon. Untested idea: the icon enums (LIKE 160, DISLIKE 51, COMMENT 243) map to drawables with different padding; compare them in the dex (icon enum -> drawable switch) and pick the ones that line up.
+
+## v157 (source v88): 17.x comment layout value corrected, icons level (`YoutubeLocalProxy-v157.apk`, built, NOT device-tested)
+- Screenshot 85788: like/dislike/reply icons not level and "5 REPLIES" below. User: YouTube's own 17.03 drew the row level (as 85768).
+- Cause (17.03.38 dex, `Lrav.d`): commentRenderer field 59 {enum}: raw 1 -> `comment_infoline_above` (0x7f0e00ff), raw 5 -> `backstage_post` (0x7f0e007f, the community post layout with postv21 toolbar sizes), none -> `comment_infoline_below`. The proxy sent 5 (right for 15.33/16.40, wrong for 17.x). Now `infolineAboveStyle()`: 1 for 17.0+, 5 below.
+- Other toolbar-style field: `Lafbk` field 58 `Lafbn` {1: enum}; enum 6 switches to `comment_action_toolbar_with_labels`. Not used.
+- Cache key comments_v7_ (use Clear cache). versionCode 127 / 0.5.119. If 17.x still shows a different row than 85768, the next suspects are the remaining fields of the layout (reply count is still sent; the overflow menu position is the client's).
+
+## v156 (source v87): creator heart on comments, 17.x (`YoutubeLocalProxy-v156.apk`, built, NOT device-tested, never run against YouTube)
+- Request: comment row like screenshot 85768 (like 2, dislike, reply icon, then the creator's picture with a heart). The proxy did not send the heart.
+- Read from the user's `YouTube_Vanced.apk` = 17.03.38 (read only, not modified): `Lrav.lG` binds a comment; `Lrbk.a` draws the heart from `Lkxa.g(id, Laezz, Z)` -> `Lafjs`. Action buttons `Laezz` (extension 66744747) field 15 = `Lafjt` {128905810: `Lafjs`}. `Lafjs`: field 1 = creator picture (same Thumbnails message as the author picture, `Lakpa`), field 5 = hearted (bool). Field 16 (enum that dims the badge) is not sent. Field numbers come from the lite-proto info strings (`tools/pbdec3.py Lafjs`), not from a captured real message.
+- Data: YouTube's `engagementToolbarStateEntityPayload.heartState` (\*_HEARTED) and `commentEntityPayload.toolbar.creatorThumbnailUrl`. Key names are from memory of the web answer, not checked against a live answer; if no heart shows, check these two first (`InnertubeEndpoint.attachToolbars`, `walkCommentEntities`).
+- Only sent for client 17.0+ (decoded from 17.03.38; 16.40.36 not checked). New setting Settings > Layout > "Creator heart on comments (17.x)" (`comments_creator_heart`, default ON). Turn it off if comments stop loading. Comment cache key is now `comments_v6_`; use Clear cache once.
+- Not done: "Read more" under long comments (client behaviour, not looked for), the reply icon without its count (the count is still sent), liking/unliking the heart (creator action).
+- The uploaded 20.02.40 captures (`watch2.zip`) are element-based comments (`comment_thread.eml-ja`, controllers in client code); they cannot be replayed on 16.x/17.x, so they were not used.
+- Build: `bash tools/build_nogradle.sh` (output v156; versionCode 126 / 0.5.118; no Gradle).
+
+## v155 note (source v86): the client patch was withdrawn
+- The user does not want the client APK modified. `YouTube-16.40.36-topmenu.apk` and its patch script are removed; ignore the client patch in the v155 entry below. The v155 proxy APK is unchanged and works with the original client: compact row, overflow menu at the bottom right.
+- Open (proxy only): top-right menu with the compact row. In 16.40.36 the native renderer's field 53 ties the top menu to the labelled toolbar. Untested route: a server-sent elementRenderer comment, which needs a captured real one.
+
+## v155 (source v85): field 53 removed; top menu done by a client patch (`YoutubeLocalProxy-v155.apk`, built, NOT device-tested)
+- Field 53 (v154) moved the menu but switched to the labelled toolbar (screenshot 85767: spread icons, count below). Removed.
+- Client: `YouTube-16.40.36-topmenu.apk`: in classes4.dex, `Lxyt.o(Laqfu;...)` offset 0x21 `if-eqz v1` -> two nops, so `top_action_menu_anchor` is always used and the compact toolbar stays. Signed with the AOSP testkey, as the uploaded APK was. NOT device-tested.
+- Cache key comments_v5_. versionCode 125 / 0.5.117.
+
+## v154 (source v84): comment overflow menu at the top right (`YoutubeLocalProxy-v154.apk`, built, NOT device-tested)
+- Channel names confirmed working by the user (screenshot 85765).
+- 16.01+: commentRenderer field 53 = {1: 6} on comments that have actions. Read from the 16.40.36 dex: `Lxyt.e` sets `m`; `Lxyt.o` then shows `top_action_menu_anchor`; `Lxyt.oD` binds `action_toolbar_with_labels` from field 10 (like field 1, dislike 7, reply 2). Like count comes from the toggle's UpdateCommentVoteAction text, already sent. Other client versions not checked.
+- Creator heart not sent: the toolbar reads it from commentActionButtons field 15; the proxy does not parse hearts yet.
+- Cache key comments_v4_. versionCode 124 / 0.5.116.
+
+## v153 (source v83): comment loaders keep the app version (`YoutubeLocalProxy-v153.apk`, built, NOT device-tested)
+- User's v152 report: three lookups "skipped: app version 6.0", two request-thread lookups left no handle. `CommentsTask` and `CommentsPrefetch` run on worker threads without the request's `AppVersion`; they now carry it.
+- The report also lists the first 5 author names sent. Inference, not confirmed: the handle seen on screen came from an answer built by a worker thread. versionCode 123 / 0.5.115.
+
+## v152 (source v82): comment name report, handle answers not cached (`YoutubeLocalProxy-v152.apk`, built, NOT device-tested)
+- v151: user reports no change. Cause still unknown. The user's 16.40.36 APK was checked for local addresses (localhost:8080 present; which string is the API host was not traced in code).
+- New page http://127.0.0.1:8080/proxy/names shows lookups and errors. Comment cache key is now comments_v3_; an answer with a handle left in it is not cached.
+- If the page shows no lookup after opening comments, the answer did not come through `comments()` in this build. versionCode 122 / 0.5.114.
+
+## v151 (source v81): comment names, second attempt (`YoutubeLocalProxy-v151.apk`, built, NOT device-tested, never run against YouTube)
+- v150 on device (screenshot 85759): handle still shown ("(edited)" appeared, so v150 was running). Cause not known; inferred: the lookup failed or timed out (RSS unreliable, 3 s browse limit).
+- Browse first with 5/8 s limits, RSS second; an answer waits up to 9 s. Logs under tag `AuthorNames` (`adb logcat -s AuthorNames`).
+- Open: the overflow menu is bottom right, the target (85757) has it top right; creator heart not sent. versionCode 121 / 0.5.113.
+
+## v150 (source v80): comment authors by channel name on 16.01+ (`YoutubeLocalProxy-v150.apk`, built, NOT device-tested, never run against YouTube)
+- Request: comments like screenshot 85757, with the user name instead of the "@handle" and no white box behind it.
+- New `AuthorNames`: handle -> channel title from the channel RSS feed, else InnerTube browse; cached in memory; an answer waits at most 4 s, later names appear on the next load. Applied to comment lists and reply pages, not the old GData feed.
+- "(edited)" is kept after the age. 16.01 now also gets the "name - time above text" layout (was 16.02+).
+- No white box: the proxy sends no channel-owner badge. Not done: the creator heart (field not known; needs the 16.x client dex).
+- versionCode 120 / 0.5.112. Use the Clear cache button after installing.
+
+## v149 (source v79) - "No comments yet" removed, temporarily (built, NOT device-tested)
+- User request. `YoutubeiResponses.ZERO_STATE_ENABLED = false` makes `hasZeroState()` false: no empty-state element or its templates are sent, on the watch page or in the comments panel (the panel answers as for any empty page). Set it to true to bring it back; the v144-v148 asset changes stay in the tree.
+
+## v148 (source v78) - empty state element gets its own header identity (built, NOT device-tested)
+- v147 still redrew the box stacked after: empty comments panel, close, scroll away and back.
+- `zero_state_grey.bin` header field 5 changed (instance number 6075 -> 6076, 64-bit id first byte 0xea -> 0xeb). These are the last element identifiers shared with the box and are not in the template. Box assets unchanged.
+
+## v147 (source v77) - empty state no longer shares its entity key / template id with the box (built, NOT device-tested)
+- Report on v146: open a video's empty comments panel, close it, scroll away and back: the box is centred / stacked again.
+- The empty-state element (`zero_state_grey.bin`) carried the same entity key (base64 `EgtWRHVrZVBaaTdTOCB9KAE`) and decimal template id (`1797111150785374152`) as the comments box. It now has its own (`EgtYRHVr...`, `...153`). Box assets unchanged.
+
+## v146 (source v76) - comments box no longer redrawn from the empty state's template (built, NOT device-tested)
+- Screenshot 85751 (v145): the box is right at first, then centred with the count below after scrolling away and back (the client rebuilds the view).
+- Fix: the empty state's template (`zero_state_grey_templates.bin`) has its own component ids (`id.ui.comment_zero_stat2`, `..._secondary_text`); they were shared with the box template. Box assets unchanged.
+
+## v145 (source v75) - empty state gets its own template base name; box layout back (built, NOT device-tested)
+- Screenshot 85749 (v144): the comments container drew \"Comments\" centred with the count under it. v144 changed only the empty state's assets, so the client shares template state between the two (same base name `comment_zero_state.eml-fe`).
+- Fix: `zero_state_grey*.bin` use base name `comment_zero_stat2.eml-fe` (+ hash `...3c71`, theme `...c9e1`). The comments box assets are byte-identical to v143 and v144.
+
+## v144 (source v74) - "No comments yet" stacked and centred again (built, NOT device-tested)
+- Screenshot 85744: title and subtitle side by side, left aligned; wanted stacked and centred (85745). The empty state's template was already the captured stacked layout, but its names (template `...3739`, theme `...bf45`) were also names of earlier trial layouts that the client caches by name.
+- Fix: `zero_state_grey.bin` / `zero_state_grey_templates.bin` now use fresh names (template `eda2fd6389653c71`, theme `...edc9e1`), set in `tools/make_comments_box_assets.py`. Every other asset (comments box, light box, zero_state.bin) is byte-identical to v143.
+
+## v143 (source v73) - Recent cards show the real duration, not LIVE (built, NOT device-tested)
+- Bug (screenshot 85743, 17.03.38): every Recent card badge read LIVE. `VideoCardProto` wrote the time status as style=1 (field 2) + text in field 4 (read from 15.33.34); the 17.x client treats a non-zero field 2 as LIVE.
+- Fix: on 17.0+ the card writes the same time status the video_with_context cards use: text in field 1, no style (`VideoCardProto.setDurationAsText`). 15.33 to 16.x keep the old layout.
+
+## v142 (source v72) - watch-page chips start below the comments box (built, NOT device-tested)
+- Bug: the related chip row (All / From <channel> / Related / For you) was visible while the comments container was still on screen. It is the header of the related shelf, which came right after the comments.
+- Fix (server only, 15.33+ with chips): the first 2 related videos (`CHIP_LEAD_VIDEOS`) are a plain section above the shelf; the chip row follows them. A chip tap replaces only the shelf's list.
+
+## v141 (source v71) - old comments title back (built, not device-tested)
+- v140 reverted: the icon header is off by default again (key comments_title_icon).
+
+## v140 (source v70) - chevron icon at the top right (built, not device-tested)
+- "Comments title with icon" is now on by default (new key comments_title_chevron). It replaces the title row with a comments_header; stock 17.x may draw sliders.
+
+## v139 (source v69) - old preview back, avatar at channel size (built, not device-tested)
+- v137/v138 (owner-row preview) reverted. The avatar is drawn at the channel row's size and left edge (the v131 method); the text does not move.
+
+## v138 (source v68) - channel-style comment avatar on 15.33 too (built, not device-tested)
+- 15.33+ now uses slimOwnerRenderer for the comments preview row. Unverified on 15.33: that the section draws the row, and the tap.
+
+## v137 (source v67) - comment avatar drawn like the channel avatar (built, not device-tested)
+- 16.01+: the comments preview row uses the channel row's renderer (slimOwnerRenderer). Unverified: that a tap opens the comments panel.
+
+## v136 (source v66) - darker comments count (built, not device-tested)
+- Dark theme: the comments count is grey (858585) beside the light grey "Comments" (E1E1E1).
+
+## v135 (source v65) - comments avatar (built, not device-tested)
+- The comments row shows the commenter's picture, or yours on "Add a comment...", not the channel's.
+
+## v134 (source v64) - comments preview (built, not device-tested)
+- The comments row shows the channel's picture.
+- Only one-line comments are previewed; otherwise "Add a comment...".
+
+## v133 (source v63) - comments avatar position (built, not device-tested)
+- The comments avatar is back at the far left, at the app's full size.
+
+## v132 (source v62) - comments text and spacing (built, not device-tested)
+- Comments title and preview light grey (new switch "Light comments text", on by default).
+- The comments avatar sits closer to the text.
+
+## v131 (source v61) - comments avatar (built, not device-tested)
+- The "Add a comment..." avatar is sharper, the same size as the channel row's, and on your own videos is the same picture.
+
+## v130 (source v60) - this device only (built, not device-tested)
+- The proxy listens on 127.0.0.1 only; other devices on the network can no longer connect.
+
+## v129 (source v59) - private videos (built, not device-tested)
+- Own private videos: signed TV client added ahead of the signed browser client, with the TV player script for its links.
+- Second (brand) channels are now identified on signed requests (`X-Goog-PageId`).
+- Player cache is separated per channel; private videos stay at 360p and are not sent to Invidious instances.
+
+## v128 (source v58): comments count back, light grey preview on the dark theme (`YoutubeLocalProxy-v128.apk`, built, NOT device-tested)
+- Screenshot 85701 (dark): title read \"Comments\" with no count although comments exist, and the preview text was dark grey.
+- Count: `InnertubeEndpoint.commentsCount` only used the count read from the comment pages (`LoadedComments.count`, set once from the first continuation answer, \"\" when that answer has no header). It now falls back to the count the watch page's `commentsEntryPointHeaderRenderer` carries (`page.commentCount`), kept per video id in `PAGE_COMMENT_COUNT` (LRU of 64). A zero is still hidden (`hideZero`). Unverified that the watch answer carries the count for every video; if both are empty the title still has no count.
+- Preview colour: the single-line row (`previewBox`, text run field 8) and the two-line row (`previewThread`) send 0xFFE1E1E1 when Settings > \"Dark theme icon colors\" (`dark_theme`) is on; otherwise no colour, as v51 (the app's theme colour, readable on light). The request carries no theme, so the setting is the switch. If the user has that setting off, the preview stays the app's grey.
+- Unverified: that the client honours the run colour in the one-line row (v98 sent the same colour for the old row; it was never confirmed).
+- versionCode 98 / 0.5.90. Build: `bash tools/build_nogradle.sh` (output v128).
+
+### v127 (source v57): Recent carousel above the old History row (`YoutubeLocalProxy-v127.apk`, built, NOT device-tested)
+- Screenshots 85687 (target), 85696, 85699 (v127 first build, 17.03.38): title \"Recent\" and the divider drew, the cards did not. User: remove the History VIEW row, restore the old History, fix Recent.
+- History: `historyOwnerRow` (v126 slimOwner + VIEW) is deleted. History is the icon row in the links group again (History / My videos / Purchases / Watch later) on every version, as before v125.
+- Recent, 17.01+ (`YoutubeiResponses.recentSection`): itemSectionRenderer { 1: IcsContents{88962895: carousel of videoCards}, 5: title header, 9: \"library-recent\" }. Read from the 17.03.38 dex (YouTube_Vanced.apk): `Lahok` (section entry union) field 88962895 = `Lagip`, whose field 1 is a list of `Lagir`; `Lagir` is the union that holds videoCardRenderer (120168182). The first build used 51431404 (`Lagiu`, horizontalListRenderer), whose items union `Lagiv` has NO videoCard, so only the title drew. Identifier field 9 = `Lahoh.i`; `Lirc` makes the Recent controller (`Liqt`/`Lipr`) for \"library-recent\". Older than 17.01: bare shelfRenderer as before. `VideoListProto.IcsContents.setHorizontalList` now writes 88962895 in this message (the shelf's own 51431404 is unchanged).
+- Only for accounts with watched videos (watchHistory empty: no section). Divider: the item section's own separator (it drew in the first build).
+- Unverified: that the cards draw (Lagip's other fields, e.g. 2/3/4, were not read), the card size, and that the \"library-recent\" controller does not replace our cards with the client's own history.
+- versionCode 97 / 0.5.89. Build: `bash tools/build_nogradle.sh` (output v127; unpack usedtools.zip to /home/claude/tools, `android-13` = build-tools 33.0.2, `aar/` = unzipped conscrypt aar).
+
+### v126 (source v56): History row at the far left, two lines, blue VIEW (`YoutubeLocalProxy-v126.apk`, built, NOT device-tested)
+- Screenshot 85680. 17.01+ History is now a slimOwnerRenderer in a slimVideoMetadataSection on the browse page (historyOwnerRow); VIEW is its subscribe button.
+- Unverified, all of it: that a browse list draws this section (if not, the row is missing; go back to v125), the button label and colour, what tapping VIEW does (the action is a browse of FEhistory; the client may also show a subscribe toast or an unsubscribe prompt).
+- versionCode 96 / 0.5.88.
+
+### v125 (source v55): History block at the top of the Library, 17.01+ (`YoutubeLocalProxy-v125.apk`, built, NOT device-tested)
+- Screenshot 85670. Signed in: History row first (subtitle "This list has no videos." when empty), then the watched videos without the "Recent" title; no second History row below.
+- Open: the right-hand VIEW button. compactLinkRenderer has no slot for it; needs the header renderer read from a 17.x APK.
+- Unverified: that the carousel draws without a header. A failed history fetch also shows the empty line. versionCode 95 / 0.5.87.
+
+### v124 (source v54): one close button on the Description header (`YoutubeLocalProxy-v124.apk`, built, NOT device-tested)
+- Screenshot 85676: two X. The proxy's close button is now sent only below 16 (was: all but 16).
+- Assumes every client from 16 up draws its own. versionCode 94 / 0.5.86.
+
+### v123 (source v53): no "0 Comments"; "No comments yet" readable on light theme (`YoutubeLocalProxy-v123.apk`, built, NOT device-tested)
+- A zero count is no longer sent (InnertubeEndpoint.hideZero): panel header, comments box, Shorts button.
+- Empty state now uses zero_state_grey*.bin (made by tools/make_comments_box_assets.py): grey 858585.
+- versionCode 93 / 0.5.85. Counts are cached up to 15 minutes, as before.
+
+### v122 (source v52): comments title on light theme (built, NOT device-tested)
+- The comments box theme colour table is grey 858585 too; new theme name and template hash.
+
+### v121 (source v50): Purchases row tap (`YoutubeLocalProxy-v121.apk`, built, NOT device-tested)
+- urlEndpoint was sent as 49548181, which is not in the 17.03.38 dex; it is 49679253 (as HeaderButtonProto already used). Fixed everywhere: Library Purchases, account menu links, create button link. versionCode 91 / 0.5.83.
+
+### v120 (source v49): no made-up count on the Library Downloads row (`YoutubeLocalProxy-v120.apk`, built, NOT device-tested)
+- Removed the fixed "4 videos" subtitle. The downloads live in the YouTube app; the proxy does not get the list. A real count needs a client-filled row, if the client has one (unchecked, needs the APK). versionCode 90 / 0.5.82.
+
+### v119 (source v48): a blocked video does not play (`YoutubeLocalProxy-v119.apk`, built, NOT device-tested)
+- player (Shorts too) answers UNPLAYABLE "This video is unavailable" for a blocked video id. versionCode 89 / 0.5.81.
+
+### v118 (source v47): own channel exempt from blocking (`YoutubeLocalProxy-v118.apk`, built, NOT device-tested)
+- The signed-in channel is never blocked or filtered, and its videos get no block menu items. Removed the guess in channel() that saved the first channel visited as the account's own; the id now comes from YoutubeiEndpoint.ownChannel(config). versionCode 88 / 0.5.80.
+
+### v117 (source v46): a blocked channel's page answers 400 (`YoutubeLocalProxy-v117.apk`, built, NOT device-tested)
+- Browse of a blocked UC id (and the VTPBLOCK_ button) returns HTTP 400. Unblock: Settings > Blocked. versionCode 87 / 0.5.79.
+- TODO: "Block channel" in the channel page's toolbar ⋮ menu (screenshot 85543). Needs the client APK to find which field, if any, fills that menu.
+
+### v116 (source v45): block videos and channels (`YoutubeLocalProxy-v116.apk`, built, NOT device-tested)
+- Video ⋮ menu: "Not interested" and "Don't recommend channel" send `vtpblock|…` tokens to comment/perform_comment_action (BlockList.java). Channel header: BLOCK / UNBLOCK CHANNEL button (browse `VTP(UN)BLOCK_<id>`; 15.x uses c4 field 21, unverified).
+- Filtered: Home, Trending, chips, Subscriptions, Shorts, search (videos, channels), Up next. Not filtered: channel pages, playlists, history. Entries without a channel id match by name; without either, not at all.
+- Remove in the proxy: Settings > Blocked. Not part of the data export. versionCode 86 / 0.5.78.
+
+### v115 (source v44): full-width post tidy-up (`YoutubeLocalProxy-v115.apk`, built, NOT device-tested)
+- v114 on device: full width works. Body runs white, no blank lines after the age, footer sends no content. Dividers come from the app's row layouts. versionCode 85 / 0.5.77.
+
+### v114 (source v43): full-width post text, trial setting (`YoutubeLocalProxy-v114.apk`, built, NOT device-tested)
+- `posts_full_width` (off): post row (header), AboutRenderer (text), post row (picture, buttons). Channel response is cached, so restart the proxy after switching. versionCode 84 / 0.5.76.
+
+### v113 (source v42): post action row as in v110 (`YoutubeLocalProxy-v113.apk`, built, NOT device-tested)
+- v112 on device: header right, counts still under the icons. Back to v110's {1: 1} without field 53; header stays in the text. Menu expected bottom right. versionCode 83 / 0.5.75.
+
+### v112 (source v41): post header in the text, default action row (`YoutubeLocalProxy-v112.apk`, built, NOT device-tested)
+- {1: 5} moved the counts under the icons. No field 59 now; author and age are the first lines of the text; menu field 53 kept (unverified with this layout). versionCode 82 / 0.5.74.
+
+### v111 (source v40): community post age under the name, sent by the proxy (`YoutubeLocalProxy-v111.apk`, built, NOT device-tested)
+- v110 showed comment_infoline_below on device. Back to {1: 5} + menu field 53; the age is a grey first line of the text, so the body stays indented beside the avatar column. versionCode 81 / 0.5.73.
+
+### v110 (source v39): community posts use backstage_post again (`YoutubeLocalProxy-v110.apk`, built, NOT device-tested)
+- `communityPost` field 59 = {1: 1} (was {1: 5}); field 53 (menu position, added for the v102 layout) no longer sent. Icons unchanged. versionCode 80 / 0.5.72.
+
+### v109 (source v38): previous comments title is the default again (`YoutubeLocalProxy-v109.apk`, built, NOT device-tested)
+- The v108 header title is now the setting "Comments title with icon" (`comments_title_icon`, off). versionCode 79 / 0.5.71.
+
+### v108 (source v37): comments title in its own header with an image slot (`YoutubeLocalProxy-v108.apk`, built, NOT device-tested)
+- Title/count is a title-only comments_header with a cosmetic sort menu (icon 662), separate from the preview. The icon drawn depends on the client; a divider or different spacing between the two blocks is possible. versionCode 78 / 0.5.70.
+
+### v107 (source v36): two-line comments preview (`YoutubeLocalProxy-v107.apk`, built, NOT device-tested)
+- One line: input-style row (centred). Two lines: commentThreadRenderer row (text at the top), second line cut with an ellipsis. A short spill stays on one line. versionCode 77 / 0.5.69.
+
+### v106 (source v35): white comments preview text (`YoutubeLocalProxy-v106.apk`, built, NOT device-tested)
+- Preview run sends colour (field 8); the comment/reply inputs are unchanged. Not checked whether the client applies it in the simplebox. versionCode 76 / 0.5.68.
+
+### v105 (source v34): comments preview cut to one line (`YoutubeLocalProxy-v105.apk`, built, NOT device-tested)
+- `previewRowText` estimates text width and adds an ellipsis before the row would wrap. versionCode 75 / 0.5.67.
+
+### v104 (source v33): comments preview uses the input row (`YoutubeLocalProxy-v104.apk`, built, NOT device-tested)
+- 15.33+: the preview is now comments_header {2: commentSimpleboxRenderer}, the same as "Add a public comment...", instead of a commentThreadRenderer, so the text should be centred by the app's own layout. Removes the blank-line spacing workaround. Text colour now comes from the client layout (likely grey).
+- versionCode 74 / 0.5.66.
+
+### v103 (source v32): post overflow menu at the top right (2026-12-22; `YoutubeLocalProxy-v103.apk`, NOT device-tested)
+- v102 device screenshot 85495: name/time moved above the text, but the menu stayed bottom right (v102 assumed the layout alone would move it).
+- 14+: `communityPost` also sends commentRenderer field 53 = {1: 6}. Read from 17.03.38 (`Lrav.d/o/lG`, schema of `Lafbk`/`Lafbn`). This style also inflates `action_toolbar_with_labels` (kept hidden without legacy data) and skips `Lrav.n` (creator heart binding). Other versions not checked.
+- versionCode 73 / 0.5.65.
+
+### v102 (source v31): community posts show name above the text (2026-12-22; `YoutubeLocalProxy-v102.apk`, NOT device-tested)
+- 14+: `communityPost` sends commentRenderer field 59 = {1: 5} (`comment_infoline_above`). Checked in 17.03.38 (`Lrav`: 5 -> infoline_above, 1 -> backstage_post, absent -> infoline_below). 14.x not checked (no APK).
+- Differs from the target: name and time share one line, text is beside the avatar, no share arrow. `comment_share_button` exists only in `backstage_post`'s toolbar and no 17.03.38 code references it, so an arrow or an exact layout needs a client patch.
+- versionCode 72 / 0.5.64.
+
+## v96 (2026-12-22)
+- Comment preview text white (was grey). Untested. versionCode 66 / 0.5.58.
+
+## v95 (2026-12-22)
+- Comment preview limit 44 -> 78 code points. Untested. versionCode 65 / 0.5.57.
+
+## v94 (2026-12-22)
+- Carousel trial: reverted the v93 rewrap; element key (field 6) kept as captured. Untested. versionCode 64 / 0.5.56.
+
+## v93 (2026-12-22)
+- Carousel comments trial: element content moved to the zero-state wrapper shape (172660663.3.1) to stop the comments box disappearing. Untested on a device. versionCode 63 / 0.5.55.
+
+### v91: dislike count on the Shorts player (2026-12-22; `YoutubeLocalProxy-v91.apk`, NOT device-tested)
+- 2026-12-22 v92 (source only, NOT built or device-tested): opt-in carousel comments box trial (setting `comments_carousel`, default off); see HANDOFF.md.
+- likeButtonRenderer now sends the dislike texts (fields 7-10, read from the 17.03.38 dex) and the like texts for state changes (5, 6). Count comes from Return YouTube Dislike, so that setting must be on; otherwise "Dislike". versionCode 61 / 0.5.53.
+
+### v90: view counts on the Subscriptions, Search and watch Shorts shelves (2026-12-22; `YoutubeLocalProxy-v90.apk`, NOT device-tested)
+- Shorts lists are requested in English so the count text can be read; spoken label as a second source; Shorts still without a count are looked up (2 s budget, a late one shows on the next refresh). versionCode 60 / 0.5.52.
+
+### v89: each Shorts shelf relates to its page (2026-12-22; `YoutubeLocalProxy-v89.apk`, NOT device-tested)
+- Search: Shorts found for the query. Subscriptions: newest Shorts of up to 12 subscribed channels (signed in only). Watch: related Shorts, then Shorts found for the video title. No generic recent Shorts on these pages; Home unchanged.
+- Unverified: the shortsLockupViewModel parsing and the channel Shorts tab params (no network at build time). versionCode 59 / 0.5.51.
+
+### v88: search filter icon and dialog (2026-12-22; `YoutubeLocalProxy-v88.apk`, NOT device-tested)
+- Cause: the app shows the filter icon only when the search response has a filter header (field 13); the proxy sent none. Layout read from the 17.03.38 dex (see `SearchFilters.java`).
+- Chosen filters (request field 20) become YouTube search `params`; kept across result pages. No Shorts shelf on a filtered search. "Upload date" sorting and "Last hour" are left out (I believe YouTube dropped them; not checked).
+- Unverified: on a device; client versions other than 17.03.38. versionCode 58 / 0.5.50.
+
+### v87: Shorts shelf inside Subscriptions, Search and the watch page (2026-12-22; `YoutubeLocalProxy-v87.apk`, NOT device-tested)
+- Replaces the v86 Shorts chips (screenshot 85379: user wants the shelf in the page itself).
+- Subscriptions: first video, reel shelf (feed Shorts, else recent), rest. Search (first page): shelf under the first result, from `query #shorts`. Watch: above the related chip bar if there are chips, else after the second related video.
+- Setting `shorts_shelf` now covers all four pages; 16.01+ only.
+- Unverified: whether the search and watch lists draw reelShelfRenderer. versionCode 57 / 0.5.49.
+
 ### v86: Shorts chip on Subscriptions, Search and the watch page (2026-12-22; `YoutubeLocalProxy-v86.apk`, NOT device-tested)
 - Subscriptions (15.33+ wide-card clients): chip row All / Shorts above the list (`YoutubeiResponses.EXTRA_CHIP_ROW`, read by the 8-arg `videoList`; `subscriptionsChipRow`). Shorts = browse params `vtpshorts` (`InnertubeEndpoint.SHORTS_BROWSE_PARAMS`); the handler keeps the feed videos of at most 60 s (`InnertubeEndpoint.onlyShorts`, `SHORTS_MAX_SECONDS`).
 - Search (15.33+ wide-card clients, first page only): chip row All / Shorts as a list entry 90823135 (chipCloudRenderer) before the results (`AndroidSearchProto...SearchResultsContents.setChipCloud`, `SEARCH_CHIP_ROW`, `searchChipRow`). Chip tap = searchEndpoint (48687709) {1 query, 2 params}; Shorts params = base64 "vtshorts" (`SHORTS_SEARCH_PARAMS`), found by scanning the request body like the History search marker. Shorts search = results of `query + " #shorts"` filtered to <= 60 s, no channels/playlists; the continuation token carries the filter as query prefix `vtshorts:`. Cache keys have `_shorts` / `_chips`.

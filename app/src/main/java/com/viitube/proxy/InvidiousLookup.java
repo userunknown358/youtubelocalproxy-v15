@@ -229,6 +229,8 @@ final class InvidiousLookup {
      */
     static Streams streams(String videoId, Config config) {
         if (!InnertubeEndpoint.isValidVideoId(videoId)) return null;
+        // Never hand a third-party instance the id of the account's private video.
+        if (PlayerLookup.isOwnPrivate(videoId)) return null;
         synchronized (STREAMS) {
             Object[] cached = STREAMS.get(videoId);
             if (cached != null && System.currentTimeMillis() - (Long) cached[1] < MAX_AGE_MS) {

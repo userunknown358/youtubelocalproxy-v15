@@ -1,5 +1,5 @@
 import sys,struct
-sys.path.insert(0,'/home/claude/work/proxysrc/tools')
+sys.path.insert(0,'/home/claude/src/tools')
 from dexdis import *
 def mutf8_units(b):
     out=[];i=0

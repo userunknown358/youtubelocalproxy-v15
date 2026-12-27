@@ -1206,8 +1206,12 @@ public final class AndroidFullNextProto {
                     public int getSubscr2Count() { return mSubscr2.size(); }
                     public AndroidFullNextProto.AuthorRendererData.SubscribeButtonData.SubContents.SubAction.Sub2 getSubscr2(int index) { return mSubscr2.get(index); }
 
+                    private byte[] mRaw;
+                    public SubAction setRaw(byte[] value) { mRaw = value; return this; }
+
                     @Override
                     public void writeTo(ProtoWriter writer) {
+                        if (mRaw != null) writer.writeRawBytes(mRaw);
                         for (int i = 0; i < mSubscr1.size(); i++) writer.writeMessage(68997349, mSubscr1.get(i));
                         for (int i = 0; i < mSubscr2.size(); i++) writer.writeMessage(68997401, mSubscr2.get(i));
                     }
@@ -2785,6 +2789,8 @@ public final class AndroidFullNextProto {
             public SlimOwnerRenderer setTitle(AndroidFullNextProto.TextRuns value) { mTitle = value; return this; }
             public AndroidFullNextProto.TextRuns getTitle() { return mTitle; }
             public boolean hasTitle() { return mTitle != null; }
+            public SlimOwnerRenderer setRawNavigation(byte[] value) { mRawNavigation = value; return this; }
+            private byte[] mRawNavigation;
             public SlimOwnerRenderer setNavigation(AndroidFullNextProto.BrowseNavigation value) { mNavigation = value; return this; }
             public AndroidFullNextProto.BrowseNavigation getNavigation() { return mNavigation; }
             public boolean hasNavigation() { return mNavigation != null; }
@@ -2800,6 +2806,7 @@ public final class AndroidFullNextProto {
                 if (mAvatar != null) writer.writeMessage(1, mAvatar);
                 if (mTitle != null) writer.writeMessage(2, mTitle);
                 if (mNavigation != null) writer.writeMessage(3, mNavigation);
+                else if (mRawNavigation != null) writer.writeBytes(3, mRawNavigation);
                 if (mSubscribeButton != null) writer.writeMessage(4, mSubscribeButton);
                 if (mSubscribeCount != null) writer.writeMessage(5, mSubscribeCount);
             }

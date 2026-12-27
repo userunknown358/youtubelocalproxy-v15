@@ -251,6 +251,16 @@ final class YouTubeAuth {
         headers.put("Origin", origin);
         headers.put("X-Origin", origin);
         headers.put("X-Goog-AuthUser", "0");
+        // A second (brand) channel of the Google account: without this header YouTube answers
+        // as the main channel, which may not see this channel's private videos.
+        String page = pageId(datasyncId);
+        if (!page.isEmpty()) headers.put("X-Goog-PageId", page);
+    }
+
+    /** "channel||user" names a second channel; "user||" is the main one (then ""). */
+    private static String pageId(String datasync) {
+        String[] parts = datasync.split("\\|\\|");
+        return parts.length > 1 && !parts[0].isEmpty() && !parts[1].isEmpty() ? parts[0] : "";
     }
 
     /** The cookie header alone, for plain page requests. */

@@ -96,6 +96,11 @@ final class AccountActions {
         if (path.equals("playlist/get_add_to_playlist")) return addToPlaylist(body, config);
         if (path.equals("playlist/create")) return createPlaylist(body, config);
         if (path.equals("comment/perform_comment_action")) {
+            // The video menu's block entries come this way too, signed in or not.
+            boolean blocking = false;
+            if (YouTubeAuth.signedIn()) YoutubeiEndpoint.ownChannel(config);
+            for (String action : topLevelStrings(body, 2)) blocking |= BlockList.handle(action);
+            if (blocking) return DONE;
             performCommentAction(body, config, appContext);
             return DONE;
         }

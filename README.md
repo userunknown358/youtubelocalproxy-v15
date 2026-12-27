@@ -88,12 +88,8 @@ On a rooted device, the service can try to redirect local port `80` to `8080`.
 Root is only used to add or remove this iptables rule; the HTTP server itself
 does not require root. If root access is unavailable, the redirect is skipped
 and the proxy remains available on port `8080`; configure the client to use
-`http://127.0.0.1:8080`. From another device on the same network, use the Android
-device's LAN IP, for example:
-
-```text
-http://192.168.1.25:8080
-```
+`http://127.0.0.1:8080`. The server accepts connections from this device only;
+other devices on the network cannot reach it.
 
 For HTTP 500 errors, inspect the proxy's server-side exception with:
 

@@ -30,7 +30,7 @@ final class YoutubeiResponses {
      */
     static final int PIVOT_BAR_VERSION = 12;
 
-    private static final int COMMENT_PREVIEW_MAX_CODE_POINTS = 44;
+    private static final int COMMENT_PREVIEW_MAX_CODE_POINTS = 78;
     /**
      * commentSimpleboxRenderer field 12 (avatar mode) for the collapsed watch-page preview. Raw 2 is the
      * REPLY mode (reply_avatar_size / reply_layout_margin_left), which the replies panel box keeps. Raw 3
@@ -92,6 +92,8 @@ final class YoutubeiResponses {
     // Extensions verified in yt17_03_38_extensions.tsv
     private static final int FEED_FILTER_CHIP_BAR = 213380311;
     private static final int CHIP_CLOUD_CHIP = 91394224;
+    /** Related videos drawn above the watch-page chip bar so it starts below the comments box. */
+    private static final int CHIP_LEAD_VIDEOS = 2;
     private static final int CHIP_DIVIDER = 325920579;
     private static final int CHIP_STYLE_HOME_FILTER = 6;
 
@@ -122,45 +124,8 @@ final class YoutubeiResponses {
                         .setChipCloud(new EncodedProtoMessage(both)));
     }
 
-    /** v86: a chip row for the video list being built (Subscriptions: All, Shorts); set per request. */
-    static final ThreadLocal<byte[]> EXTRA_CHIP_ROW = new ThreadLocal<byte[]>();
-    /** v86: the chip row of the first Search page (All, Shorts); null for none. */
-    static final ThreadLocal<byte[]> SEARCH_CHIP_ROW = new ThreadLocal<byte[]>();
-
-    /** Subscriptions chips: All, Shorts. */
-    static byte[] subscriptionsChipRow(boolean shortsSelected) {
-        com.viitube.proxy.proto.ProtoWriter bar = new com.viitube.proxy.proto.ProtoWriter();
-        bar.writeBytes(1, filterChip(tr("All"), "FEsubscriptions", "", !shortsSelected));
-        bar.writeBytes(1, filterChip(tr("Shorts"), "FEsubscriptions",
-                InnertubeEndpoint.SHORTS_BROWSE_PARAMS, shortsSelected));
-        return bar.toByteArray();
-    }
-
-    /** One chip whose tap is a searchEndpoint {1: query, 2: params}. */
-    private static byte[] searchChip(String label, String query, String params, boolean selected) {
-        com.viitube.proxy.proto.ProtoWriter search = new com.viitube.proxy.proto.ProtoWriter();
-        search.writeString(1, query);
-        if (params != null && !params.isEmpty()) search.writeString(2, params);
-        com.viitube.proxy.proto.ProtoWriter nav = new com.viitube.proxy.proto.ProtoWriter();
-        nav.writeBytes(48687709, search.toByteArray());
-        com.viitube.proxy.proto.ProtoWriter style = new com.viitube.proxy.proto.ProtoWriter();
-        style.writeInt32(1, CHIP_STYLE_HOME_FILTER);
-        com.viitube.proxy.proto.ProtoWriter chip = new com.viitube.proxy.proto.ProtoWriter();
-        chip.writeBytes(1, style.toByteArray());
-        chip.writeBytes(2, formattedBytes(label));
-        chip.writeBytes(3, nav.toByteArray());
-        chip.writeBool(4, selected);
-        return rawField(CHIP_CLOUD_CHIP, chip.toByteArray());
-    }
-
-    /** Search chips: All, Shorts (the cloud message with the single-row flag). */
-    static byte[] searchChipRow(String query, boolean shortsSelected) {
-        com.viitube.proxy.proto.ProtoWriter cloud = new com.viitube.proxy.proto.ProtoWriter();
-        cloud.writeBytes(1, searchChip(tr("All"), query, "", !shortsSelected));
-        cloud.writeBytes(1, searchChip(tr("Shorts"), query, InnertubeEndpoint.SHORTS_SEARCH_PARAMS, shortsSelected));
-        cloud.writeBool(5, true);
-        return cloud.toByteArray();
-    }
+    /** v87: the Shorts shelf of the list being built (Subscriptions, Search); set per request. */
+    static final ThreadLocal<byte[]> LIST_SHELF = new ThreadLocal<byte[]>();
 
     /** The chip the Home page being built shows as selected: its token, "" for All. */
     static final ThreadLocal<String> ACTIVE_CHIP = new ThreadLocal<String>();
@@ -344,6 +309,11 @@ final class YoutubeiResponses {
      * reelPlayerOverlayRenderer as 15.33 reads it: 1 likeButton, 2 title, 3 header {150475697:
      * 1 title, 2 timestamp, 4 channel, 5 thumbnail}, 8 viewCommentsButton, 9 shareButton.
      */
+    private static String countText(long n) {
+        return n >= 1000000 ? n / 100000 / 10.0 + "M"
+                : n >= 1000 ? n / 100 / 10.0 + "K" : String.valueOf(n);
+    }
+
     static byte[] reelOverlay(InnertubeEndpoint.WatchPage page, String videoId,
             List<InnertubeEndpoint.Comment> loadedComments) {
         InnertubeEndpoint.Video video = page.video;
@@ -360,9 +330,25 @@ final class YoutubeiResponses {
             // No count: the button stays without a number.
         }
         like.writeInt32(3, (int) Math.min(likes, Integer.MAX_VALUE));
-        String count = likes >= 1000000 ? likes / 100000 / 10.0 + "M"
-                : likes >= 1000 ? likes / 100 / 10.0 + "K" : String.valueOf(likes);
+        String count = countText(likes);
         like.writeBytes(4, reelText(count));
+
+        // LikeButtonRenderer texts (17.03.38 reads them on every state change): 5 / 6 = the like
+        // count after liking / un-liking, 7 = dislike count, 8 = dislike text now, 9 / 10 = after
+        // disliking / un-disliking. The dislike count needs Return YouTube Dislike (setting).
+        boolean liked = "LIKE".equals(page.likeStatus);
+        boolean disliked = "DISLIKE".equals(page.likeStatus);
+        like.writeBytes(5, reelText(countText(liked ? likes : likes + 1)));
+        like.writeBytes(6, reelText(countText(liked ? Math.max(0, likes - 1) : likes)));
+        long dislikes = parseCount(video.dislikes);
+        if (dislikes > 0) {
+            like.writeInt32(7, (int) Math.min(dislikes, Integer.MAX_VALUE));
+            like.writeBytes(8, reelText(countText(dislikes)));
+            like.writeBytes(9, reelText(countText(disliked ? dislikes : dislikes + 1)));
+            like.writeBytes(10, reelText(countText(disliked ? Math.max(0, dislikes - 1) : dislikes)));
+        } else {
+            for (int field = 8; field <= 10; field++) like.writeBytes(field, reelText(tr("Dislike")));
+        }
 
         if (AppVersion.current().hasShortsPivot()) {
             // LikeButtonRenderer 13 = likesAllowed (without it both thumbs are greyed out),
@@ -445,10 +431,10 @@ final class YoutubeiResponses {
         // row; screenshot 85023). Lgqw.o: style = enum + 1, so enum 11 = style 12 = the right-hand column.
         overlay.writeInt32(12, 11);
         // The "..." button is drawn only with a menu (field 4); its tap also wants field 6 set.
-        overlay.writeBytes(4, videoMenu(videoId, video.title));
+        overlay.writeBytes(4, videoMenu(video));
         overlay.writeBytes(6, new byte[0]);
-        String comments = page.commentCount == null || page.commentCount.isEmpty()
-                ? tr("Comments") : page.commentCount;
+        String shown = InnertubeEndpoint.hideZero(page.commentCount);
+        String comments = shown.isEmpty() ? tr("Comments") : shown;
         overlay.writeBytes(13, rawField(BUTTON_RENDERER, tracked(new AndroidFullNextProto.ButtonRenderer()
                 .setText(nextRuns(comments))
                 .setIcon(new AndroidFullNextProto.IconContainer().setIconType(ICON_COMMENT))
@@ -659,7 +645,7 @@ final class YoutubeiResponses {
         // CompactVideoPresenter binds it to the 3-dot button at the card's far right). Field numbers
         // of the InnerTube protos are stable, so 12+ (incl. 14+) get it too - NOT verified in a 14+ dex.
         if (video.id != null && !video.id.isEmpty() && AppVersion.current().atLeast(11, 0)) {
-            card.setRawMenu(videoMenu(video.id, video.title));
+            card.setRawMenu(videoMenu(video));
         }
         return card
                 .setVideoId(video.id)
@@ -877,8 +863,7 @@ final class YoutubeiResponses {
     static byte[] communityContinuation(List<ChannelEndpoint.Post> posts, String continuationToken) {
         VideoListProto.ItemSectionRenderer section = new VideoListProto.ItemSectionRenderer();
         for (ChannelEndpoint.Post post : posts) {
-            section.addIcsContent(new VideoListProto.ItemSectionRenderer.IcsContents()
-                    .addPost(communityPost(post)));
+            addCommunityPost(section, post);
         }
         VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
                 .ContentEntry.ContentData.ContentActualData content = tabContent();
@@ -990,7 +975,7 @@ final class YoutubeiResponses {
             // The menu wrapper (Lbcff {66439850: menuRenderer}) is field 11 on 16.x but field 9 of the
             // 15.33.34 card (Lbhtm has no field 11; Lnid.b binds Lbhtm.m, the 3-dot contextual_menu_anchor).
             card.addRawField(AppVersion.current().hasModernLayoutFamily() ? 11 : 9,
-                    videoMenu(video.id, video.title));
+                    videoMenu(video));
         }
         return card;
     }
@@ -1094,7 +1079,7 @@ final class YoutubeiResponses {
     }
 
     /** reelShelfRenderer: 1 title, 3 items, 8 icon, 9 "beta"; null without Shorts. */
-    private static byte[] shortsShelf(List<InnertubeEndpoint.Video> videos) {
+    static byte[] shortsShelf(List<InnertubeEndpoint.Video> videos) {
         if (videos.isEmpty()) return null;
         ProtoWriter shelf = new ProtoWriter();
         shelf.writeBytes(1, reelText("Shorts"));
@@ -1113,7 +1098,7 @@ final class YoutubeiResponses {
             reel.writeInt32(12, 2);
             reel.writeString(13, "reel:" + video.id);
             item.writeBytes(8, rawField(139608561, reel.toByteArray()));
-            item.writeBytes(9, videoMenu(video.id, video.title));
+            item.writeBytes(9, videoMenu(video));
             item.writeInt32(14, REEL_STYLE_SHORTS_VIDEO);
             shelf.writeBytes(3, rawField(REEL_ITEM_RENDERER, item.toByteArray()));
         }
@@ -1561,7 +1546,7 @@ final class YoutubeiResponses {
         // Recent, a sideways carousel, above the playlists.
         VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs tab =
                 tab("FElibrary", tr("Library"), true, 0, recent.isEmpty()
-                        ? content : recentShelf(recent, System.currentTimeMillis()));
+                        ? content : recentShelf(recent, System.currentTimeMillis(), true));
         if (!recent.isEmpty()) tab.getTabRender(0).getContentsEntry(0).getContentArray(0).addC(content);
         VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer tabs =
                 new VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer().addTab(tab);
@@ -1578,7 +1563,7 @@ final class YoutubeiResponses {
     /** What the Purchases row opens: the same page as the account menu's "Paid memberships". */
     private static final String PURCHASES_URL = "https://www.youtube.com/paid_memberships";
     /** NavigationEndpoint field of urlEndpoint (abzm {url = 1}): opens the address in the browser. */
-    private static final int URL_ENDPOINT = 49548181;
+    private static final int URL_ENDPOINT = 49679253;
 
     /** Orders playlists by title, ignoring case. A named class: the project's D8 dislikes anonymous ones. */
     private static final class TitleOrder implements java.util.Comparator<String[]> {
@@ -1645,15 +1630,17 @@ final class YoutubeiResponses {
      * The Recent shelf: the latest watched videos as a sideways carousel of vertical cards
      * (thumbnail above the title, duration on the thumbnail, red progress bar), horizontalListRenderer.
      */
-    private static VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
-            .ContentEntry.ContentData.ContentActualData recentShelf(List<InnertubeEndpoint.Video> recent, long now) {
+    private static VideoListProto.ShelfRenderer.Contents.ShelfContents recentCards(
+            List<InnertubeEndpoint.Video> recent, long now) {
         VideoListProto.ShelfRenderer.Contents.ShelfContents cards =
                 new VideoListProto.ShelfRenderer.Contents.ShelfContents();
         int shown = 0;
         boolean verticalCards = AppVersion.current().atLeast(14, 38);
         for (InnertubeEndpoint.Video video : recent) {
             if (shown++ >= RECENT_SHELF_SIZE) break;
-            String thumb = video.percentWatched > 0
+            // Vertical cards draw watch progress themselves; only the old compact cards need it
+            // painted into the picture.
+            String thumb = !verticalCards && video.percentWatched > 0
                     ? PROXY_BASE + "thumb/" + video.id + "_" + video.percentWatched + ".jpg"
                     : hqThumbnail(video.id);
             if (verticalCards) {
@@ -1666,7 +1653,10 @@ final class YoutubeiResponses {
                         .setNavigation(new VideoListProto.NavigationData().setNavProperties(
                                 new VideoListProto.NavigationData.NavData().setNavId(video.id)));
                 String length = lengthText(video.duration);
-                if (length != null && !length.isEmpty()) card.setDuration(browseRuns(length));
+                if (length != null && !length.isEmpty()) {
+                    card.setDuration(browseRuns(length));
+                }
+                card.setPercentWatched(video.percentWatched);
                 cards.addContent(new VideoListProto.ShelfRenderer.Contents.ShelfContents.ShelfContentsContents()
                         .addVideoCard(card));
                 continue;
@@ -1678,12 +1668,52 @@ final class YoutubeiResponses {
             cards.addContent(new VideoListProto.ShelfRenderer.Contents.ShelfContents.ShelfContentsContents()
                     .addVideo(card));
         }
+        return cards;
+    }
+
+    /** Item-section identifier the 17.x client gives its own Library Recent section (class irc/ipr). */
+    private static final String LIBRARY_RECENT_ID = "library-recent";
+    /** ItemSectionRenderer field 9: the section identifier (17.03.38 Lahoh.i). */
+    private static final int ITEM_SECTION_IDENTIFIER = 9;
+
+    /**
+     * The Recent shelf as a bare shelfRenderer: the latest watched videos as a sideways carousel of
+     * vertical cards (thumbnail above the title, duration on the thumbnail, red progress bar).
+     */
+    private static VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
+            .ContentEntry.ContentData.ContentActualData recentShelf(List<InnertubeEndpoint.Video> recent, long now,
+                                                             boolean titled) {
         VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
                 .ContentEntry.ContentData.ContentActualData part = tabContent();
-        part.addShelf(new VideoListProto.ShelfRenderer()
-                .setHeader(new VideoListProto.ShelfRenderer.ShelfHeader().addContent(
-                        new VideoListProto.ShelfRenderer.ShelfHeader.Contents().setShelfName(tr("Recent"))))
-                .setContent(new VideoListProto.ShelfRenderer.Contents().setHorizontalList(cards)));
+        VideoListProto.ShelfRenderer shelf = new VideoListProto.ShelfRenderer()
+                .setContent(new VideoListProto.ShelfRenderer.Contents().setHorizontalList(recentCards(recent, now)));
+        if (titled) {
+            shelf.setHeader(new VideoListProto.ShelfRenderer.ShelfHeader().addContent(
+                    new VideoListProto.ShelfRenderer.ShelfHeader.Contents().setShelfName(tr("Recent"))));
+        }
+        part.addShelf(shelf);
+        return part;
+    }
+
+    /**
+     * 17.x: the Recent carousel the way the client's own Library has it. In 17.03.38 a
+     * the card carousel (ahok field 88962895, class agip, items = video cards) is an item-section entry, and the section's
+     * identifier "library-recent" (field 9) is the one the client's controller (irc -> iqt/ipr) is
+     * made for. The title is the section header (field 5), as on the Playlists / Available offline
+     * sections.
+     */
+    private static VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
+            .ContentEntry.ContentData.ContentActualData recentSection(List<InnertubeEndpoint.Video> recent,
+                                                                     long now) {
+        VideoListProto.ItemSectionRenderer section = new VideoListProto.ItemSectionRenderer();
+        section.setHeader(new com.viitube.proxy.proto.SortMenuProto.TitleHeader(tr("Recent")));
+        section.addIcsContent(new VideoListProto.ItemSectionRenderer.IcsContents()
+                .setHorizontalList(recentCards(recent, now)));
+        section.addRawField(ITEM_SECTION_IDENTIFIER, LIBRARY_RECENT_ID.getBytes(
+                java.nio.charset.Charset.forName("UTF-8")));
+        VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
+                .ContentEntry.ContentData.ContentActualData part = tabContent();
+        part.addSection(section);
         return part;
     }
 
@@ -1712,8 +1742,12 @@ final class YoutubeiResponses {
                 new java.util.ArrayList<VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer
                         .Tabs.TabRenderer.ContentEntry.ContentData.ContentActualData>();
 
-        // 1) Recent carousel at the top
-        if (!recent.isEmpty()) parts.add(recentShelf(recent, now));
+        // 1) The titled Recent carousel first (17.01+: an item section like the client's own
+        // Library, which has no card slot in a bare shelf), then the links group with History.
+        boolean recentInSection = AppVersion.current().atLeast(17, 1);
+        if (!recent.isEmpty()) {
+            parts.add(recentInSection ? recentSection(recent, now) : recentShelf(recent, now, true));
+        }
 
         // 2) Top links section: History, My videos, Purchases, Watch later
         VideoListProto.ItemSectionRenderer links = new VideoListProto.ItemSectionRenderer();
@@ -1749,8 +1783,7 @@ final class YoutubeiResponses {
         offlineSection.setHeader(new com.viitube.proxy.proto.SortMenuProto.TitleHeader(tr("Available offline")));
         VideoListProto.AccountTabLink downloadsLink = new VideoListProto.AccountTabLink()
                 .setIconData(new VideoListProto.AccountTabLink.Icon().setIconType(ICON_DOWNLOAD))
-                .addText(browseRuns(tr("Downloads")))
-                .setSubtitle(browseRuns("4 videos"));
+                .addText(browseRuns(tr("Downloads")));
         // The row had no navigation endpoint at all, so tapping it did nothing. The app's own
         // Downloads page is a client screen, so the proxy only names the endpoint (empty message).
         // 16.x/17.x (confirmed by the user): offlineEndpoint (ext 51958981). 15.x: that endpoint
@@ -2280,13 +2313,27 @@ final class YoutubeiResponses {
                             long now, boolean feedCards, java.util.Map<String, String> avatars,
                             com.viitube.proxy.proto.ChannelBarProto bar,
                             com.viitube.proxy.proto.ProtoMessage sectionHeader) {
+        byte[] listShelf = LIST_SHELF.get();
+        VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
+                .ContentEntry.ContentData.ContentActualData list;
+        if (listShelf == null) {
+            list = videoSections(videos, now, feedCards, avatars);
+        } else {
+            // v87: the first video, the Shorts shelf, then the rest (as on Home).
+            int head = Math.min(1, videos.size());
+            list = videoSections(videos.subList(0, head), now, feedCards, avatars);
+            list.addSection(new VideoListProto.ItemSectionRenderer()
+                    .addRawField(1, rawField(REEL_SHELF_RENDERER, listShelf)));
+            VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
+                    .ContentEntry.ContentData.ContentActualData rest =
+                    videoSections(videos.subList(head, videos.size()), now, feedCards, avatars);
+            for (int i = 0; i < rest.getSectionCount(); i++) list.addSection(rest.getSection(i));
+        }
         VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs tab =
-                tab(identifier, title, true, 0, videoSections(videos, now, feedCards, avatars));
+                tab(identifier, title, true, 0, list);
         VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
                 .ContentEntry.ContentData data = tab.getTabRender(0).getContentsEntry(0).getContentArray(0);
         if (bar != null) data.setSubMenu(bar);
-        byte[] extraChips = EXTRA_CHIP_ROW.get();
-        if (extraChips != null) addChipRow(tab, extraChips);
         if (sectionHeader != null && data.getCCount() > 0 && data.getC(0).getSectionCount() > 0) {
             data.getC(0).getSection(0).setHeader(sectionHeader);
         }
@@ -2432,6 +2479,7 @@ final class YoutubeiResponses {
         String channelId = info.id;
         String name = info.name.isEmpty() ? channelId : info.name;
         VideoListProto.Root root = browseRoot();
+        BlockList.remember(channelId, name);
 
         VideoListProto.SubscribeButtonData.SubContents subscribe = new VideoListProto.SubscribeButtonData.SubContents()
                 .setChannelId(channelId)
@@ -2455,13 +2503,7 @@ final class YoutubeiResponses {
                 .addSubscribeCount(browseRuns(channelStatsText(info)));
         // The redesigned centred header is shared by the 16.x and 17.x layout family.
         if (AppVersion.current().hasModernLayoutFamily()) c4.setRenderStyle(2);
-        boolean own = ownChannel(channelId);
-        if (!own && YouTubeAuth.signedIn()) {
-            if (YouTubeAuth.ownChannel().isEmpty()) {
-                YouTubeAuth.saveOwnChannel(channelId);
-                own = true;
-            }
-        }
+        final boolean own = ownChannel(channelId);
         VideoListProto.Thumbnails headerAvatar =
                 browseThumbnails(largeAvatar(avatarOrDefault(info.avatar)), 240, 240);
         if (own && !AppVersion.current().hasModernLayoutFamily()) {
@@ -2523,6 +2565,18 @@ final class YoutubeiResponses {
             }
         } else {
             c4.addSubscribeButton(new VideoListProto.SubscribeButtonData().addContent(subscribe));
+            String label = "BLOCK CHANNEL";
+            String target = BlockList.BLOCK_PAGE + channelId;
+            if (clientMajorVersion >= 16) {
+                c4.addButton(com.viitube.proxy.proto.HeaderButtonProto.browse(browseRuns(label),
+                        com.viitube.proxy.proto.HeaderButtonProto.BLUE_OUTLINE_STYLE, target));
+            } else {
+                // 15.x: the header's own text button slot (as EDIT CHANNEL uses), with a target.
+                com.viitube.proxy.proto.ProtoWriter button = new com.viitube.proxy.proto.ProtoWriter();
+                button.writeBytes(9, browseNavigation(target, null, null).toByteArray());
+                button.writeBytes(10, formattedBytes(label));
+                c4.addRawField(21, rawField(65153809, button.toByteArray()));
+            }
         }
         if (!info.banner.isEmpty()) c4.addMobileBanners(browseThumbnails(info.banner, 1060, 175));
         VideoListProto.Root.HeaderRender header = new VideoListProto.Root.HeaderRender().addChannelHeader(c4);
@@ -2614,8 +2668,7 @@ final class YoutubeiResponses {
         if (clientMajorVersion >= COMMUNITY_TAB_VERSION && !posts.isEmpty()) {
             VideoListProto.ItemSectionRenderer section = new VideoListProto.ItemSectionRenderer();
             for (ChannelEndpoint.Post post : posts) {
-                section.addIcsContent(new VideoListProto.ItemSectionRenderer.IcsContents()
-                        .addPost(communityPost(post)));
+                addCommunityPost(section, post);
             }
             VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
                     .ContentEntry.ContentData.ContentActualData content = tabContent();
@@ -2726,7 +2779,42 @@ final class YoutubeiResponses {
      * comment view: who wrote it with their picture, the text, when it was written, and the
      * picture attached to it when it has one.
      */
-    private static VideoListProto.CommunityPostThreadRenderer communityPost(ChannelEndpoint.Post post) {
+    private static final int POST_WHOLE = 0, POST_HEADER = 1, POST_FOOTER = 2;
+
+    /**
+     * Adds a post to the list. Setting "Full-width post text" (trial) splits it in three: a post
+     * row with only the avatar, name and age; the text in the About tab's full-width block; and a
+     * post row with the picture and buttons.
+     */
+    private static void addCommunityPost(VideoListProto.ItemSectionRenderer section,
+                                         ChannelEndpoint.Post post) {
+        Config config = Config.peek();
+        if (config == null || !config.getBool("posts_full_width", false)
+                || AppVersion.current().major < 14) {
+            section.addIcsContent(new VideoListProto.ItemSectionRenderer.IcsContents()
+                    .addPost(communityPost(post, POST_WHOLE)));
+            return;
+        }
+        section.addIcsContent(new VideoListProto.ItemSectionRenderer.IcsContents()
+                .addPost(communityPost(post, POST_HEADER)));
+        VideoListProto.TextRuns body = new VideoListProto.TextRuns();
+        for (String[] piece : post.runs.isEmpty()
+                ? java.util.Collections.singletonList(new String[]{post.text, null}) : post.runs) {
+            VideoListProto.TextRuns.TextRun run =
+                    new VideoListProto.TextRuns.TextRun().setText(piece[0]).setColor(0xFFFFFFFF);
+            if (piece[1] != null) {
+                run.setNavigation(new AndroidFullNextProto.NavigationData().setUrl(piece[1]));
+            }
+            body.addRun(run);
+        }
+        section.addIcsContent(new VideoListProto.ItemSectionRenderer.IcsContents().addAbout(
+                new VideoListProto.AboutRenderer().addChannelDescription(body)));
+        section.addIcsContent(new VideoListProto.ItemSectionRenderer.IcsContents()
+                .addPost(communityPost(post, POST_FOOTER)));
+    }
+
+    private static VideoListProto.CommunityPostThreadRenderer communityPost(ChannelEndpoint.Post post,
+                                                                           int part) {
         VideoListProto.CommunityPostRenderer renderer = new VideoListProto.CommunityPostRenderer()
                 .setPostId(post.id)
                 .setAuthor(browseRuns(post.author))
@@ -2738,10 +2826,43 @@ final class YoutubeiResponses {
         // Always the comment view's own row (like, count, dislike on the left; comment icon and
         // count on the right). Without vote tokens (signed out) the toggles have no endpoint.
         renderer.setPublishedTime(browseRuns(post.published));
-        renderer.addRawField(10, postActionButtons(post));
-        renderer.addRawField(28, formattedBytes(post.likes.isEmpty() ? "0" : post.likes));
-        if (!post.id.isEmpty()) renderer.addRawField(8, postMenu(post));
-        if (!post.image.isEmpty()) {
+        if (part != POST_HEADER) {
+            renderer.addRawField(10, postActionButtons(post));
+            renderer.addRawField(28, formattedBytes(post.likes.isEmpty() ? "0" : post.likes));
+            if (!post.id.isEmpty()) renderer.addRawField(8, postMenu(post));
+        }
+        // 14+: field 59 = {1: 1} and no field 53, as v110: on the test device the only mix with the
+        // counts beside the icons (menu at the bottom right). That layout puts the name and age
+        // under the text, so both are sent as the first lines of the text instead.
+        if (AppVersion.current().major >= 14) {
+            VideoListProto.TextRuns text = new VideoListProto.TextRuns().addRun(
+                    new VideoListProto.TextRuns.TextRun().setText(post.author + "\n").setBold(1));
+            if (!post.published.isEmpty()) {
+                text.addRun(new VideoListProto.TextRuns.TextRun()
+                        .setText(part == POST_WHOLE ? post.published + "\n\n" : post.published)
+                        .setColor(0xFFAAAAAA));
+            }
+            if (part == POST_WHOLE && post.runs.isEmpty()) {
+                text.addRun(new VideoListProto.TextRuns.TextRun().setText(post.text));
+            }
+            for (String[] piece : part == POST_WHOLE ? post.runs
+                    : java.util.Collections.<String[]>emptyList()) {
+                VideoListProto.TextRuns.TextRun run =
+                        new VideoListProto.TextRuns.TextRun().setText(piece[0]);
+                if (piece[1] != null) {
+                    run.setNavigation(new AndroidFullNextProto.NavigationData().setUrl(piece[1]));
+                }
+                text.addRun(run);
+            }
+            renderer.setContent(part == POST_FOOTER ? null : text);
+            if (part == POST_FOOTER) renderer.setAuthorThumbnail(null);
+            renderer.setAuthor(null);
+            renderer.setPublishedTime(null);
+            com.viitube.proxy.proto.ProtoWriter layout = new com.viitube.proxy.proto.ProtoWriter();
+            layout.writeInt32(1, 1);
+            renderer.addRawField(59, layout.toByteArray());
+        }
+        if (part != POST_HEADER && !post.image.isEmpty()) {
             VideoListProto.CommunityPostRenderer.Attachment.Image image =
                     new VideoListProto.CommunityPostRenderer.Attachment.Image()
                             .setPicture(browseThumbnails(post.image, 480, 480));
@@ -2788,6 +2909,34 @@ final class YoutubeiResponses {
                                         String dislikeAction, String undislikeAction,
                                         String withLike, String withoutLike, String replies,
                                         byte[] repliesTap) {
+        return actionButtons(voteStatus, likeAction, unlikeAction, dislikeAction, undislikeAction,
+                withLike, withoutLike, replies, repliesTap, null);
+    }
+
+    /**
+     * The creator heart of a comment: commentActionButtons (17.03.38 Laezz) field 15 = Lafjt
+     * {128905810: creatorHeartRenderer Lafjs}. Lafjs field 1 is the creator's picture (a
+     * Thumbnails like the author's, Lakpa), field 5 the hearted flag. Read from the 17.03.38 dex
+     * (Lrbk.a, Lkxa.g); field 16 (an enum that dims the badge) is left out on purpose.
+     */
+    private static byte[] creatorHeart(String creatorAvatar) {
+        com.viitube.proxy.proto.ProtoWriter heart = new com.viitube.proxy.proto.ProtoWriter(); // afjs
+        if (creatorAvatar != null && !creatorAvatar.isEmpty()) {
+            heart.writeBytes(1, nextThumbnails(creatorAvatar, 48, 48).toByteArray());
+        }
+        heart.writeBool(5, true);
+        return rawField(128905810, heart.toByteArray());                              // afjt
+    }
+
+    private static boolean creatorHeartWanted() {
+        Config config = Config.peek();
+        return config == null || config.getBool("comments_creator_heart", true);
+    }
+
+    private static byte[] actionButtons(String voteStatus, String likeAction, String unlikeAction,
+                                        String dislikeAction, String undislikeAction,
+                                        String withLike, String withoutLike, String replies,
+                                        byte[] repliesTap, byte[] heart) {
         com.viitube.proxy.proto.ProtoWriter buttons = new com.viitube.proxy.proto.ProtoWriter(); // aceb
         buttons.writeBytes(1, rawField(79971800, postToggle("LIKE".equals(voteStatus), ICON_LIKE,
                 ICON_LIKE_SELECTED, likeAction, withLike, unlikeAction, withoutLike)));
@@ -2799,6 +2948,7 @@ final class YoutubeiResponses {
         buttons.writeBytes(7, rawField(79971800, postToggle("DISLIKE".equals(voteStatus),
                 ICON_DISLIKE, ICON_DISLIKE_SELECTED, dislikeAction, withoutLike,
                 undislikeAction, withoutLike)));
+        if (heart != null) buttons.writeBytes(15, heart);
         return rawField(66744747, buttons.toByteArray());                            // acec
     }
 
@@ -2870,7 +3020,9 @@ final class YoutubeiResponses {
      * aeai {text = 1, icon = 2, endpoint = 3}}): Save to playlist (the app's own dialog, which
      * lists the account's playlists) when signed in, and Share.
      */
-    private static byte[] videoMenu(String videoId, String title) {
+    private static byte[] videoMenu(InnertubeEndpoint.Video video) {
+        String videoId = video.id;
+        String title = video.title;
         com.viitube.proxy.proto.ProtoWriter menu = new com.viitube.proxy.proto.ProtoWriter();    // aeaj
         if (YouTubeAuth.signedIn()) {
             com.viitube.proxy.proto.ProtoWriter save = new com.viitube.proxy.proto.ProtoWriter(); // aeai
@@ -2884,7 +3036,25 @@ final class YoutubeiResponses {
         share.writeBytes(2, iconBytes(ICON_SHARE));
         share.writeBytes(3, shareEndpoint(videoId, title).toByteArray());
         menu.writeBytes(1, rawField(66441108, share.toByteArray()));
+        if (!BlockList.own(video.channelId)) {
+            menu.writeBytes(1, blockItem("Not interested", "v|" + videoId + "|" + title));
+            if (!video.channelId.isEmpty() || !video.channel.isEmpty()) {
+                menu.writeBytes(1, blockItem("Don't recommend channel",
+                        "c|" + video.channelId + "|" + video.channel));
+            }
+        }
         return rawField(66439850, menu.toByteArray());
+    }
+
+    /** A menu item whose tap sends a BlockList token back to the proxy (see AccountActions). */
+    private static byte[] blockItem(String label, String what) {
+        com.viitube.proxy.proto.ProtoWriter item = new com.viitube.proxy.proto.ProtoWriter();    // aeai
+        item.writeBytes(1, formattedBytes(tr(label)));
+        item.writeBytes(2, iconBytes(ICON_CLOSE));
+        com.viitube.proxy.proto.ProtoWriter endpoint = new com.viitube.proxy.proto.ProtoWriter(); // aemq
+        endpoint.writeString(1, BlockList.TOKEN + what);      // as the comment's Delete item does
+        item.writeBytes(3, rawField(PERFORM_COMMENT_ACTION, endpoint.toByteArray()));
+        return rawField(66441108, item.toByteArray());
     }
 
     /** The post's text as runs, the linked ones opening their address. */
@@ -3034,7 +3204,7 @@ final class YoutubeiResponses {
                             .addEndpoint(new VideoListProto.PlaylistData.PlaylistVideo.Contents.EndpointData()
                                     .addContent(new VideoListProto.PlaylistData.PlaylistVideo.Contents.EndpointData.EndpointDataContents()
                                             .setId(video.id).setPlaylistId(playlistId).setIndex(absoluteIndex)));
-            contents.setRawMenu(videoMenu(video.id, video.title));
+            contents.setRawMenu(videoMenu(video));
             data.addVideo(new VideoListProto.PlaylistData.PlaylistVideo().addContent(contents));
         }
         return data;
@@ -3208,6 +3378,8 @@ final class YoutubeiResponses {
                 section.addContent(searchItem().addPlaylist(searchPlaylist(playlist)));
             }
         }
+        byte[] listShelf = LIST_SHELF.get();
+        int position = 0;
         for (InnertubeEndpoint.Video video : videos) {
             if (AppVersion.current().hasWideVideoCards()) {
                 section.addContent(searchItem().addRaw(FEED_VIDEO_RENDERER,
@@ -3215,14 +3387,18 @@ final class YoutubeiResponses {
             } else {
                 section.addContent(searchItem().addVideo(searchVideo(video, now)));
             }
+            // v87: the Shorts shelf under the first result.
+            if (++position == 1 && listShelf != null) {
+                section.addContent(searchItem().addRaw(REEL_SHELF_RENDERER,
+                        new EncodedProtoMessage(listShelf)));
+            }
+        }
+        if (position == 0 && listShelf != null) {
+            section.addContent(searchItem().addRaw(REEL_SHELF_RENDERER,
+                    new EncodedProtoMessage(listShelf)));
         }
         AndroidSearchProto.Root.Contents.SearchResults results =
                 new AndroidSearchProto.Root.Contents.SearchResults();
-        byte[] searchChips = SEARCH_CHIP_ROW.get();
-        if (searchChips != null) {
-            results.addContent(new AndroidSearchProto.Root.Contents.SearchResults.SearchResultsContents()
-                    .setChipCloud(new EncodedProtoMessage(searchChips)));
-        }
         results.addContent(new AndroidSearchProto.Root.Contents.SearchResults.SearchResultsContents()
                 .addSection(section));
         if (continuationToken != null && !continuationToken.isEmpty()) {
@@ -3716,8 +3892,8 @@ final class YoutubeiResponses {
         // The comments panel has its own close affordance in the client. Sending another
         // header close button adds an unwanted white X; keep the proxy close button for
         // the Description panel, where it is needed.
-        // 16.x: the panel header has its own close button (the 16.40.36 Description header showed two X).
-        if (!COMMENTS_PANEL_ID.equals(id) && AppVersion.current().major != 16) {
+        // 16.x and newer: the panel header has its own close button (two X otherwise).
+        if (!COMMENTS_PANEL_ID.equals(id) && AppVersion.current().major < 16) {
             com.viitube.proxy.proto.ProtoWriter close = new com.viitube.proxy.proto.ProtoWriter();  // avpo
             close.writeBytes(8, iconBytes(ICON_CLOSE));
             header.writeBytes(6, rawField(BUTTON_RENDERER, close.toByteArray()));
@@ -3945,29 +4121,41 @@ final class YoutubeiResponses {
                 sectionListOf(listEntry().addItemSectionRender(panelList)));
         byte[] openPanel = showPanel(COMMENTS_PANEL_ID, panelBytes);
 
-        String photo;
-        String previewText;
-        if (!comments.isEmpty()) {
-            InnertubeEndpoint.Comment first = comments.get(0);
-            photo = first.avatar;
-            previewText = commentPreview(first.text);
-        } else {
-            photo = YouTubeAuth.signedIn() ? YouTubeAuth.accountPhoto() : "";
+        // The first comment that fits on one line, with its author's picture; with none,
+        // "Add a comment..." and the account's own picture. Never the channel row's.
+        InnertubeEndpoint.Comment shown = oneLineComment(comments);
+        String photo = shown == null ? "" : shown.avatar;
+        String previewText = shown == null ? "" : shown.text.replace('\u00a0', ' ').trim();
+        // 15.x below 15.33 has no comment preview. The collapsed box is only the avatar and the
+        // "Add a comment..." line (the client patch v7 puts the avatar at the far left and the
+        // chevron at the far right). Tapping still opens the panel.
+        if (previewText.isEmpty()
+                || (AppVersion.current().major == 15 && !AppVersion.current().atLeast(15, 33))) {
             previewText = tr("Add a comment...");
-        }
-        // The 15.33+ box shows the top comment; only the older comments_header keeps the plain line.
-        if (AppVersion.current().major == 15 && !AppVersion.current().atLeast(15, 33)) {
-            // 15.x below 15.33: no comment preview. The collapsed box is only the account's avatar and
-            // the "Add a comment..." line (the black simplebox row); the client patch (v7) puts the
-            // avatar at the far left and the chevron at the far right. Tapping still opens the panel.
             photo = YouTubeAuth.signedIn() ? YouTubeAuth.accountPhoto() : "";
-            previewText = tr("Add a comment...");
         }
 
-        // 15.33+: the only comments box.
+        // 15.33+: the row is the same renderer as the panel's "Add a public comment..." input
+        // (comments_header with only the simplebox, field 2), so the app centres the text against
+        // the avatar itself. No title fields: the caller adds the title above (threadRowTitle).
+        // Tapping (field 5) opens the panel.
         if (AppVersion.current().atLeast(15, 33)) {
-            return listEntry().addRaw(SLIM_VIDEO_METADATA_SECTION,
-                    commentsContainer(videoId, count, photo, previewText, openPanel));
+            String rowText = previewRowText(previewText);
+            // Dark theme (the "Dark theme icon colors" setting): light grey text. Otherwise the app's
+            // own theme colour is used, which stays readable on the light theme.
+            boolean lightText = lightComments(config);
+            if (rowText.indexOf('\n') >= 0) {
+                // Two lines: the comment row, which puts the text at the top beside the avatar.
+                section.addContent(nextSectionContents().addCommentThread(
+                        previewThread(photo, rowText, openPanel, lightText)));
+            } else {
+                section.setSectionHeader(new AndroidFullNextProto.Root.Contents.SingleColumnWatchNextResults
+                        .SingleColumnWatchNextResultsContents.Results.ResultsContents.ItemSectionRenderer.Header()
+                        .setRaw(rawField(105977417, rawField(2,
+                                previewBox(ChannelAvatarEndpoint.insetUrl(avatarOrDefault(photo)),
+                                        rowText, openPanel, lightText)))));
+            }
+            return listEntry().addItemSectionRender(section);
         }
         // Default = the 82865 look as far as a stock client allows: comments_header preview with the
         // 24dp avatar of the reply mode, the header row's own 14sp text and the chevron (775).
@@ -3995,44 +4183,172 @@ final class YoutubeiResponses {
 
 
 
-    private static final String CAROUSEL_ITEM = "172660663,1,168777401,5,408379376,1,2,11,33561759,7,1178";
-
-    private static int[] path(String base, String tail) {
-        String[] parts = (base + (tail.isEmpty() ? "" : "," + tail)).split(",");
-        int[] out = new int[parts.length];
-        for (int i = 0; i < parts.length; i++) out[i] = Integer.parseInt(parts[i]);
-        return out;
+    /**
+     * The preview text, at most two lines, split with '\n'. The proxy cannot measure text, so
+     * widths are estimated (1 = an average lower-case letter; a 1440 px screen fits about 45).
+     * A comment that only just spills over is cut to one line; a long second line is cut with an
+     * ellipsis at about 37, between the middle and the right edge. Line breaks typed by the
+     * commenter are kept.
+     */
+    private static String previewRowText(String preview) {
+        List<String> parts = new java.util.ArrayList<>();
+        for (String part : preview.split("[\\r\\n\\u2028\\u2029]+")) {
+            part = part.replaceAll("[\\s\\u00a0]+", " ").trim();
+            if (!part.isEmpty()) parts.add(part);
+        }
+        if (parts.isEmpty()) return "";
+        String first = parts.get(0);
+        boolean typedBreak = false;
+        String rest;
+        if (previewWidth(first) <= 40) {
+            if (parts.size() == 1) return first;
+            typedBreak = true;
+            rest = parts.get(1);
+        } else {
+            int cut = fit(first, 43);
+            rest = first.substring(cut).trim();
+            first = first.substring(0, cut).trim();
+        }
+        boolean more = parts.size() > (typedBreak ? 2 : 1);
+        // Only a few words would reach the second line: stay on one centred line.
+        if (!typedBreak && !more && previewWidth(rest) < 20) {
+            String all = first + " " + rest;
+            return all.substring(0, fit(all, 37)).trim() + "\u2026";
+        }
+        if (previewWidth(rest) > 40 || more) {
+            if (previewWidth(rest) > 37) rest = rest.substring(0, fit(rest, 37)).trim();
+            rest = rest + "\u2026";
+        }
+        return first + "\n" + rest;
     }
 
-
-    /** Replaces the length-delimited field at {@code path} (first match at each level), fixing the lengths above. */
-    private static byte[] replaceAt(byte[] data, int[] path, int depth, byte[] value) {
-        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-        int[] at = {0};
-        boolean done = false;
-        while (at[0] < data.length) {
-            int start = at[0];
-            long tag = varint(data, at);
-            int field = (int) (tag >>> 3);
-            int wire = (int) (tag & 7);
-            if (wire == 2) {
-                int length = (int) varint(data, at);
-                byte[] v = java.util.Arrays.copyOfRange(data, at[0], at[0] + length);
-                at[0] += length;
-                if (!done && field == path[depth]) {
-                    v = depth == path.length - 1 ? value : replaceAt(v, path, depth + 1, value);
-                    done = depth == path.length - 1;
-                }
-                putVarint(out, tag);
-                putVarint(out, v.length);
-                out.write(v, 0, v.length);
-            } else {
-                if (wire == 0) varint(data, at);
-                else at[0] += wire == 5 ? 4 : 8;
-                out.write(data, start, at[0] - start);
+    /** The first comment with no line break that fits on one row, null when there is none. */
+    private static InnertubeEndpoint.Comment oneLineComment(List<InnertubeEndpoint.Comment> comments) {
+        for (InnertubeEndpoint.Comment comment : comments) {
+            String text = comment.text.replace('\u00a0', ' ').trim();
+            if (!text.isEmpty() && !text.matches("(?s).*[\\r\\n\\u2028\\u2029].*")
+                    && previewWidth(text) <= 40) {
+                return comment;
             }
         }
-        return out.toByteArray();
+        return null;
+    }
+
+    /** How many chars of text fit in max, ending at a word if that keeps most of the line. */
+    private static int fit(String text, float max) {
+        float width = 0;
+        int wordEnd = -1;
+        for (int i = 0; i < text.length(); ) {
+            int c = text.codePointAt(i);
+            if (c == ' ' && width >= max - 12) wordEnd = i;
+            width += charWidth(c);
+            if (width > max) return c == ' ' ? i : (wordEnd > 0 ? wordEnd : i);
+            i += Character.charCount(c);
+        }
+        return text.length();
+    }
+
+    private static float previewWidth(String text) {
+        float width = 0;
+        for (int i = 0; i < text.length(); i += Character.charCount(text.codePointAt(i))) {
+            width += charWidth(text.codePointAt(i));
+        }
+        return width;
+    }
+
+    /** Light grey comments title and preview; on by default, off for the light theme. */
+    private static boolean lightComments(Config config) {
+        if (followsAppTheme(config)) return false;
+        return config == null || config.getBool("comments_light_text", true);
+    }
+
+    /**
+     * 15.x-17.x: send no preview text colour, so the client's light or dark theme colours it.
+     * The request does not tell us the theme.
+     */
+    private static boolean followsAppTheme(Config config) {
+        int major = AppVersion.current().major;
+        return major >= 15 && major <= 17
+                && (config == null || config.getBool("comments_follow_theme", true));
+    }
+
+    /** Preview text colour on the dark theme (text run field 8). */
+    private static final int PREVIEW_LIGHT_GREY = 0xFFE1E1E1;
+
+    /** Two-line preview: avatar + text only; field 32 = tap command (opens the comments panel). */
+    private static AndroidFullNextProto.CommentThreadRenderer previewThread(
+            String photo, String text, byte[] openPanel, boolean lightText) {
+        AndroidFullNextProto.TextRuns.TextRun run =
+                new AndroidFullNextProto.TextRuns.TextRun().setText(text).setBold(0);
+        if (lightText) run.setColor(PREVIEW_LIGHT_GREY);
+        AndroidFullNextProto.CommentRenderer row = new AndroidFullNextProto.CommentRenderer()
+                .setContent(new AndroidFullNextProto.TextRuns().addRun(run))
+                .setAuthorThumbnail(nextThumbnails(avatarOrDefault(photo), 48, 48));
+        row.addRawField(32, openPanel);
+        return new AndroidFullNextProto.CommentThreadRenderer().setComment(
+                new AndroidFullNextProto.CommentThreadRenderer.CommentWrapper().setComment(row));
+    }
+
+    /**
+     * The input row's renderer. Light grey text on the dark theme setting, else no colour (the app's theme colour).
+     */
+    private static byte[] previewBox(String picture, String text, byte[] openPanel, boolean lightText) {
+        com.viitube.proxy.proto.ProtoWriter run = new com.viitube.proxy.proto.ProtoWriter();
+        run.writeString(1, text);
+        if (lightText) run.writeUInt32(8, PREVIEW_LIGHT_GREY);
+        com.viitube.proxy.proto.ProtoWriter box = new com.viitube.proxy.proto.ProtoWriter();
+        box.writeBytes(3, browseThumbnails(avatarOrDefault(picture), 48, 48).toByteArray());
+        box.writeBytes(4, rawField(1, run.toByteArray()));
+        box.writeBytes(5, openPanel);
+        return rawField(93764576, box.toByteArray());
+    }
+
+    /** Estimated width of a character in average lower-case letters. */
+    private static float charWidth(int c) {
+        if (c >= 0x2E80) return 2f;                                  // CJK, emoji
+        if (" .,:;'!|ijlIft()[]".indexOf(c) >= 0) return 0.55f;
+        if (c == 'm' || c == 'w' || c == 'M' || c == 'W' || c == '@') return 1.6f;
+        return Character.isUpperCase(c) ? 1.25f : 1f;
+    }
+
+    /**
+     * "Comments 37K" as the compact title element of the comments box, alone in a metadata section:
+     * shorter than the comments_header, so the row under it sits higher.
+     */
+    private static AndroidFullNextProto.Root.Contents.SingleColumnWatchNextResults
+            .SingleColumnWatchNextResultsContents.Results.ResultsContents threadRowTitle(String videoId, Config config) {
+        String count = InnertubeEndpoint.commentsCount(videoId);
+        String number = count == null || count.isEmpty() ? "" : "\u2009\u2009" + count;
+        byte[] title = withTexts(asset(lightComments(config) ? "comments_box_light.bin" : "comments_box.bin"), 0, new byte[][] {
+                utf8("\u2003" + tr("Comments")), utf8(number)});
+        com.viitube.proxy.proto.RawFieldsMessage box = new com.viitube.proxy.proto.RawFieldsMessage()
+                .addMessage(1, rendererContainer(153515154, new EncodedProtoMessage(title)))
+                .addString(2, videoId)
+                .addBool(8, true)
+                .addBool(239610506, true);
+        return listEntry().addRaw(SLIM_VIDEO_METADATA_SECTION, box);
+    }
+
+    /**
+     * "Comments 37K" as its own block above the preview: a title-only comments_header (fields 1/10,
+     * count 11, no preview slot). Unlike a text element it has an image slot at the top right,
+     * shown when the sort menu (field 3) has an item. The client chooses the drawable: a patched
+     * comments_header draws its chevron, a stock one may draw sliders.
+     */
+    private static AndroidFullNextProto.Root.Contents.SingleColumnWatchNextResults
+            .SingleColumnWatchNextResultsContents.Results.ResultsContents headerRowTitle(String videoId) {
+        com.viitube.proxy.proto.ProtoWriter header = new com.viitube.proxy.proto.ProtoWriter();
+        byte[] title = formattedBytes(tr("Comments"));
+        header.writeBytes(1, title);
+        header.writeBytes(10, title);
+        String count = InnertubeEndpoint.commentsCount(videoId);
+        if (count != null && !count.isEmpty()) header.writeBytes(11, formattedBytes(count));
+        chevronIcon = 662;   // EXPAND_ALL, the double chevron, for clients that honour the icon
+        header.writeBytes(3, rawField(76818770, cosmeticCommentsChevronMenu()));
+        return listEntry().addItemSectionRender(nextSection().setSectionHeader(
+                new AndroidFullNextProto.Root.Contents.SingleColumnWatchNextResults
+                        .SingleColumnWatchNextResultsContents.Results.ResultsContents.ItemSectionRenderer.Header()
+                        .setRaw(rawField(105977417, header.toByteArray()))));
     }
 
     private static String commentPreview(String text) {
@@ -4067,7 +4383,7 @@ final class YoutubeiResponses {
      * relatedChipCommand 189079648: {1: {60487319: {1: continuation}}} loads other videos,
      * {3: true} puts the first list back.
      */
-    private static com.viitube.proxy.proto.ProtoMessage relatedChipHeader(List<String[]> chips, String videoId) {
+    private static com.viitube.proxy.proto.ProtoMessage relatedChipHeader(List<String[]> chips) {
         com.viitube.proxy.proto.ProtoWriter cloud = new com.viitube.proxy.proto.ProtoWriter();
         com.viitube.proxy.proto.ProtoWriter reset = new com.viitube.proxy.proto.ProtoWriter();
         reset.writeBool(3, true);
@@ -4078,10 +4394,6 @@ final class YoutubeiResponses {
             token.writeBytes(1, utf8(InnertubeEndpoint.RELATED_CHIP + chip[1]));
             cloud.writeBytes(1, relatedChip(chip[0], rawField(1, rawField(60487319, token.toByteArray())), false));
         }
-        // v86: the Shorts chip (related videos of at most a minute); the token carries the video.
-        com.viitube.proxy.proto.ProtoWriter shortsToken = new com.viitube.proxy.proto.ProtoWriter();
-        shortsToken.writeBytes(1, utf8(InnertubeEndpoint.RELATED_CHIP + "shorts:" + videoId));
-        cloud.writeBytes(1, relatedChip(tr("Shorts"), rawField(1, rawField(60487319, shortsToken.toByteArray())), false));
         cloud.writeBool(5, true);
         return new EncodedProtoMessage(rawField(188360221,
                 rawField(1, rawField(90823135, cloud.toByteArray()))));
@@ -4148,8 +4460,83 @@ final class YoutubeiResponses {
 
     /** YouTube's own "No comments yet" layout (a captured 21.04 element); seen drawing on 16.40. */
 
+    /** v149: temporarily off - the "No comments yet" element made the comments box redraw wrongly. */
+    private static final boolean ZERO_STATE_ENABLED = false;
+
     static boolean hasZeroState() {
-        return AppVersion.current().atLeast(16, 40) && asset("zero_state.bin").length > 0;
+        return ZERO_STATE_ENABLED && AppVersion.current().atLeast(16, 40) && asset("zero_state_grey.bin").length > 0;
+    }
+
+    /** Settings > Watch > comments carousel (trial). Off by default; 16.40+ only. */
+    private static boolean carouselWanted(Config config) {
+        return config != null && config.getBool("comments_carousel", false)
+                && AppVersion.current().atLeast(16, 40)
+                && asset("comments_element.bin").length > 0
+                && asset("comments_templates.bin").length > 0;
+    }
+
+    /** comments_element.bin: element model (408379376) -> carousel data. */
+    private static final int[] CAROUSEL = {172660663, 1, 168777401, 5, 408379376, 1};
+    /** Carousel data -> the comment item's lockup. */
+    private static final int[] CAROUSEL_ITEM = {2, 11, 33561759};
+
+    /**
+     * The captured 21.04 video_metadata_carousel element with this video's values. The layout
+     * itself is the template in comments_templates.bin, which must travel in the same answer.
+     */
+    private static byte[] carouselElement(String videoId, String count, String photo,
+            String preview, String author, byte[] openPanel) {
+        byte[] out = asset("comments_element.bin");
+        String name = author == null ? "" : author;
+        out = replaceAt(out, path(CAROUSEL, 1, 1), 0, utf8(tr("Comments")));
+        out = replaceAt(out, path(CAROUSEL, 1, 2), 0, utf8(count == null ? "" : count));
+        int[] item = path(CAROUSEL, CAROUSEL_ITEM[0], CAROUSEL_ITEM[1], CAROUSEL_ITEM[2]);
+        out = replaceAt(out, path(item, 7, 1178, 1, 437811886, 1, 1, 1), 0,
+                utf8(avatarOrDefault(photo)));
+        out = replaceAt(out, path(item, 7, 1178, 2, 1), 0, utf8(preview));
+        out = replaceAt(out, path(item, 7, 1178, 12, 1), 0, utf8(name));
+        out = replaceAt(out, path(item, 7, 1178, 12, 7), 0, utf8(name));
+        // The captured tap only names a panel; ours also carries the panel's content.
+        if (openPanel != null) out = replaceAt(out, path(item, 2), 0, openPanel);
+        // v94: field 6 (index-entity key) and field 24 (collection token) stay as captured. The
+        // collection record in comments_templates.bin is keyed by that token and both name the
+        // captured video; changing only one of them (v92/v93) may orphan the element.
+        return out;
+    }
+
+
+    private static int[] path(int[] base, int... more) {
+        int[] joined = java.util.Arrays.copyOf(base, base.length + more.length);
+        System.arraycopy(more, 0, joined, base.length, more.length);
+        return joined;
+    }
+
+    /** A copy of the message with every field at {@code path} set to {@code replacement}. */
+    private static byte[] replaceAt(byte[] data, int[] path, int depth, byte[] replacement) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        int[] at = {0};
+        while (at[0] < data.length) {
+            int start = at[0];
+            long tag = varint(data, at);
+            int wire = (int) (tag & 7);
+            if (wire == 2) {
+                int length = (int) varint(data, at);
+                byte[] value = java.util.Arrays.copyOfRange(data, at[0], at[0] + length);
+                at[0] += length;
+                if ((int) (tag >>> 3) == path[depth]) {
+                    value = depth == path.length - 1
+                            ? replacement : replaceAt(value, path, depth + 1, replacement);
+                }
+                putVarint(out, tag);
+                putVarint(out, value.length);
+                out.write(value, 0, value.length);
+            } else {
+                if (wire == 0) varint(data, at);
+                else at[0] += wire == 5 ? 4 : 8;
+                out.write(data, start, at[0] - start);
+            }
+        }
+        return out.toByteArray();
     }
 
     /** The fields leading from the captured element to its two text strings. */
@@ -4204,7 +4591,7 @@ final class YoutubeiResponses {
 
     private static void addZeroState(AndroidFullNextProto.Root.Contents.SingleColumnWatchNextResults
             .SingleColumnWatchNextResultsContents.Results.ResultsContents.ItemSectionRenderer section) {
-        addElement(section, asset("zero_state.bin"));
+        addElement(section, asset("zero_state_grey.bin"));
     }
 
     private static void addElement(AndroidFullNextProto.Root.Contents.SingleColumnWatchNextResults
@@ -4225,7 +4612,7 @@ final class YoutubeiResponses {
 
     /** The layout template travels in field 777; appending it merges it into the answer. */
     private static byte[] withZeroStateTemplates(byte[] answer) {
-        return withTemplates(answer, asset("zero_state_templates.bin"));
+        return withTemplates(answer, asset("zero_state_grey_templates.bin"));
     }
 
     private static byte[] withTemplates(byte[] answer, byte[] templates) {
@@ -4375,10 +4762,10 @@ final class YoutubeiResponses {
             // "Comments are disabled." with a blue, tappable "Learn more" run after it.
             String off = InnertubeEndpoint.commentsMessage(video.id);
             if (!off.isEmpty()) {
-                // White text, blue tappable "Learn more" (colours come from the runs).
+                // Theme-coloured text, blue tappable "Learn more" (that colour comes from its run).
                 AndroidFullNextProto.TextRuns offText = new AndroidFullNextProto.TextRuns()
                         .addRun(new AndroidFullNextProto.TextRuns.TextRun()
-                                .setText(tr("Comments are disabled") + ". ").setBold(0).setColor(0xFFFFFFFF))
+                                .setText(tr("Comments are disabled") + ". ").setBold(0))
                         .addRun(new AndroidFullNextProto.TextRuns.TextRun().setText(tr("Learn more"))
                                 .setBold(0).setColor(IconEndpoint.BLUE)
                                 .setNavigation(new AndroidFullNextProto.NavigationData()
@@ -4427,26 +4814,85 @@ final class YoutubeiResponses {
             zeroStateShown = true;
         }
         boolean commentsFirst = AppVersion.current().hasWatchCommentsPreview();
+        // Only when the preview entry is the thread row (not the full list used as a fallback).
+        boolean rowTitle = commentEntry != null && sortable
+                && AppVersion.current().hasWatchCommentsPreview() && hasElementCommentsBox()
+                && (!comments.isEmpty() || (commentsToken != null && !commentsToken.isEmpty()));
         if (commentsFirst && commentEntry != null) {
+            if (rowTitle) results.addContent(config != null && config.getBool("comments_title_icon", false)
+                    ? headerRowTitle(video.id) : threadRowTitle(video.id, config));
             results.addContent(commentEntry);
             results.addContent(listEntry().addItemSectionRender(nextSection()));
         }
         // The related videos. From version 11 they go into a shelf of the section list, which is
         // what carries "Up next" and the app's own Autoplay switch above them; the older apps
         // get the plain section they have always had.
-        if (clientMajorVersion >= AUTOPLAY_SWITCH_VERSION
+        // v87: the Shorts shelf in the watch page's own list: above the related chip bar when
+        // there is one (a chip tap replaces the list under it), else after the second video.
+        List<String[]> relatedChips = InnertubeEndpoint.relatedChips(page.video.id);
+        byte[] watchShelf = null;
+        if (shortsShelfEnabled() && !page.related.isEmpty()) {
+            List<InnertubeEndpoint.Video> shorts = new java.util.ArrayList<InnertubeEndpoint.Video>(
+                    InnertubeEndpoint.onlyShorts(page.related));
+            // v89: only Shorts about this video: from its related list, then from its title.
+            String about = page.video.title.replaceAll("#\\S+", " ").trim();
+            if (about.isEmpty()) about = page.video.channel;
+            if (shorts.size() < SHORTS_SHELF_SIZE && !about.isEmpty()) {
+                for (InnertubeEndpoint.Video v : InnertubeEndpoint.searchShorts(about, Config.peek())) {
+                    boolean seen = v.id.equals(page.video.id);
+                    for (InnertubeEndpoint.Video have : shorts) seen |= have.id.equals(v.id);
+                    if (!seen) shorts.add(v);
+                }
+            }
+            watchShelf = shortsShelf(InnertubeEndpoint.withViews(shorts, Config.peek()));
+        }
+        if (watchShelf != null && !relatedChips.isEmpty()) {
+            results.addContent(listEntry().addItemSectionRender(nextSection().addContent(
+                    nextSectionContents().addRaw(REEL_SHELF_RENDERER,
+                            new EncodedProtoMessage(watchShelf)))));
+        }
+        if (watchShelf != null && relatedChips.isEmpty()) {
+            int head = Math.min(2, page.related.size());
+            AndroidFullNextProto.Root.Contents.SingleColumnWatchNextResults
+                    .SingleColumnWatchNextResultsContents.Results.ResultsContents.ItemSectionRenderer
+                    mixed = relatedSection(page.related.subList(0, head), now);
+            mixed.addContent(nextSectionContents().addRaw(REEL_SHELF_RENDERER,
+                    new EncodedProtoMessage(watchShelf)));
+            boolean wide = AppVersion.current().hasWideVideoCards();
+            for (InnertubeEndpoint.Video item : page.related.subList(head, page.related.size())) {
+                if (wide) {
+                    mixed.addContent(nextSectionContents().addRaw(FEED_VIDEO_RENDERER,
+                            new EncodedProtoMessage(wideCardBytes(item, true, now, true))));
+                } else {
+                    mixed.addContent(nextSectionContents().addNextVideo(nextVideo(item, now)));
+                }
+            }
+            results.addContent(listEntry().addItemSectionRender(mixed));
+        } else if (clientMajorVersion >= AUTOPLAY_SWITCH_VERSION
                 && !AppVersion.current().hasModernLayoutFamily() && !page.related.isEmpty()) {
             results.addContent(listEntry().addShelf(relatedShelf(page.related, now)));
-        } else if (AppVersion.current().atLeast(15, 33) && !page.related.isEmpty()) {
+        } else if (AppVersion.current().atLeast(15, 33) && !page.related.isEmpty()
+                && !relatedChips.isEmpty()) {
             // The app's related chip bar needs a shelf with a header over a vertical list.
+            // v142: the chips must not show while the comments container is still on screen, so
+            // the first related videos go in a plain section above the shelf and the chip row
+            // starts below them. (The first video is always taller than the gap left under the
+            // comments box.) A chip tap replaces only the shelf's list, not these videos.
+            int chipHead = page.related.size() > CHIP_LEAD_VIDEOS ? CHIP_LEAD_VIDEOS : 0;
+            if (chipHead > 0) {
+                results.addContent(listEntry().addItemSectionRender(
+                        relatedSection(page.related.subList(0, chipHead), now)));
+            }
             results.addContent(listEntry().addShelf(new AndroidFullNextProto.ShelfRenderer()
-                    .setContent(relatedItems(page.related, now))
-                    .setHeader(relatedChipHeader(InnertubeEndpoint.relatedChips(page.video.id), page.video.id))));
+                    .setContent(relatedItems(page.related.subList(chipHead, page.related.size()), now))
+                    .setHeader(relatedChipHeader(relatedChips))));
         } else if (!page.related.isEmpty()) {
             results.addContent(listEntry().addItemSectionRender(relatedSection(page.related, now)));
         }
         if (!commentsFirst && commentEntry != null) {
             results.addContent(listEntry().addItemSectionRender(nextSection()));
+            if (rowTitle) results.addContent(config != null && config.getBool("comments_title_icon", false)
+                    ? headerRowTitle(video.id) : threadRowTitle(video.id, config));
             results.addContent(commentEntry);
         }
         // One token for the whole list: the comments when they are switched on - whether the
@@ -4479,7 +4925,11 @@ final class YoutubeiResponses {
                 .setPoverlays(new AndroidFullNextProto.Root.PlayerOverlays().setOverlay(
                         playerOverlay(video, page.related, upNext(queue, page.related), now)))
                 .toByteArray();
-        if (commentsBoxShown) answer = withTemplates(answer, asset("comments_box_templates.bin"));
+        if (commentsBoxShown) {
+            // The title element needs its layout template.
+            answer = withTemplates(answer, asset(lightComments(config)
+                    ? "comments_box_light_templates.bin" : "comments_box_templates.bin"));
+        }
         return zeroStateShown ? withZeroStateTemplates(answer) : answer;
     }
 
@@ -4588,52 +5038,6 @@ final class YoutubeiResponses {
     private static boolean hasElementCommentsBox() {
         return AppVersion.current().atLeast(15, 33) && asset("comments_box.bin").length > 0
                 && asset("comments_box_templates.bin").length > 0;
-    }
-
-    /**
-     * The comments box (15.33+): an element drawing "Comments" with the grey count beside it,
-     * then a slim owner row with the top comment's avatar and preview line (the answer must also carry
-     * comments_box_templates.bin). Without those assets the line is the owner row's own header
-     * (field 15, 14 sp).
-     */
-    private static com.viitube.proxy.proto.RawFieldsMessage commentsContainer(
-            String videoId, String count, String photo, String preview, byte[] openPanel) {
-        boolean element = hasElementCommentsBox();
-        AndroidFullNextProto.TextRuns heading = new AndroidFullNextProto.TextRuns().addRun(
-                new AndroidFullNextProto.TextRuns.TextRun().setText("\u200a" + tr("Comments")).setBold(0)
-                        .setColor(0xFFFFFFFF));
-        if (count != null && !count.isEmpty()) {
-            heading.addRun(new AndroidFullNextProto.TextRuns.TextRun().setText("  " + count)
-                    .setBold(0).setColor(0xFF717171));
-        }
-        com.viitube.proxy.proto.ProtoWriter ownerWriter = new com.viitube.proxy.proto.ProtoWriter();
-        ownerWriter.writeBytes(1, nextThumbnails(avatarOrDefault(photo), 88, 88).toByteArray());
-        ownerWriter.writeBytes(2, new AndroidFullNextProto.TextRuns().addRun(
-                // The owner row's name slot sits right of the avatar: it holds the comment line.
-                new AndroidFullNextProto.TextRuns.TextRun()
-                        .setText(preview == null || preview.isEmpty() ? "\u00a0" : preview)
-                        .setBold(0).setColor(0xFF717171)).toByteArray());
-        if (openPanel != null) ownerWriter.writeBytes(3, openPanel);
-        com.viitube.proxy.proto.VideoListProto.TextRuns blank = new com.viitube.proxy.proto.VideoListProto.TextRuns()
-                .addRun(new com.viitube.proxy.proto.VideoListProto.TextRuns.TextRun().setText("\u00a0"));
-        com.viitube.proxy.proto.ProtoWriter wrapper = new com.viitube.proxy.proto.ProtoWriter();
-        new com.viitube.proxy.proto.HeaderButtonProto(blank, 0).writeTo(wrapper);
-        ownerWriter.writeBytes(6, wrapper.toByteArray());
-        if (!element) ownerWriter.writeBytes(15, heading.toByteArray());
-        ownerWriter.writeInt32(19, 0);
-        com.viitube.proxy.proto.RawFieldsMessage box = new com.viitube.proxy.proto.RawFieldsMessage();
-        if (element) {
-            // Em space = the avatar's left margin; two thin spaces = gap before the count.
-            String number = count == null || count.isEmpty() ? "" : "\u2009\u2009" + count;
-            byte[] title = withTexts(asset("comments_box.bin"), 0, new byte[][] {
-                    utf8("\u2003" + tr("Comments")), utf8(number)});
-            box.addMessage(1, rendererContainer(153515154, new EncodedProtoMessage(title)));
-        }
-        return box.addMessage(1, rendererContainer(119170535,
-                        new EncodedProtoMessage(ownerWriter.toByteArray())))
-                .addString(2, videoId)
-                .addBool(8, true)
-                .addBool(239610506, true);
     }
 
     private static byte[] utf8(String text) {
@@ -4912,8 +5316,11 @@ final class YoutubeiResponses {
         // The subtitle line under the author is field 5 (field 28 is not drawn by these apps, which
         // is why the time used to be missing). Keep the time there; the counts go on the buttons.
         String age = relativeTime(comment.published, now);
+        if (!age.isEmpty() && comment.edited && AppVersion.current().atLeast(16, 1)) {
+            age += isPolish() ? " (edytowano)" : " (edited)";
+        }
         if (!age.isEmpty()) renderer.setSecondary(nextRuns(age));
-        if (!comment.likeAction.isEmpty() && !comment.dislikeAction.isEmpty()) {
+        {   // sent signed out too: without vote tokens the buttons draw but carry no action
             // Like / dislike / reply row with the counts (commentRenderer fields 10 and 28).
             boolean liked = "LIKE".equals(comment.voteStatus);
             String without = comment.likeCount.isEmpty() ? "0" : comment.likeCount;
@@ -4924,7 +5331,9 @@ final class YoutubeiResponses {
                     // Always tappable (also with 0 replies) so any comment can be replied to.
                     !comment.id.isEmpty()
                             && AppVersion.current().hasNativeDownload() && videoId != null && !videoId.isEmpty()
-                            ? repliesCommand(videoId, comment.id) : null));
+                            ? repliesCommand(videoId, comment.id) : null,
+                    comment.hearted && AppVersion.current().atLeast(17, 0) && creatorHeartWanted()
+                            ? creatorHeart(comment.creatorAvatar) : null));
             renderer.addRawField(28, formattedBytes(liked ? with : without));
         }
         // Tapping the comment itself (not a reply inside the replies panel, which gets videoId "")
@@ -4937,18 +5346,18 @@ final class YoutubeiResponses {
                 && videoId != null && !videoId.isEmpty()) {
             renderer.addRawField(32, repliesCommand(videoId, comment.id));
         }
-        if (style == STYLE_NORMAL && AppVersion.current().atLeast(16, 2)) {
+        if (style == STYLE_NORMAL && AppVersion.current().atLeast(16, 1)) {
             // 16.02+: the main comment list also uses the "info line above" layout: avatar, then
             // "name - time" over the text, like / dislike / reply count under it, the overflow menu at the
             // end. 16.40.36 reads this from Laqfu.L = field 59 (repeated {enum}), raw 5 -> comment_infoline_above
             // (Lxyt.e); with the field absent it inflates comment_infoline_below.
             com.viitube.proxy.proto.ProtoWriter above = new com.viitube.proxy.proto.ProtoWriter();
-            above.writeInt32(1, 5);
+            above.writeInt32(1, infolineAboveStyle());
             renderer.addRawField(59, above.toByteArray());
         }
         if (style != STYLE_NORMAL && AppVersion.current().hasNativeDownload()) {
             com.viitube.proxy.proto.ProtoWriter above = new com.viitube.proxy.proto.ProtoWriter();
-            above.writeInt32(1, 5);
+            above.writeInt32(1, infolineAboveStyle());
             renderer.addRawField(59, above.toByteArray());
             if (style == STYLE_PANEL_REPLY) renderer.addVarintField(30, 2);
             // The comment being replied to has the grey background (17.03 screenshot): awkh.g (field 31,
@@ -4960,6 +5369,15 @@ final class YoutubeiResponses {
         // when the app sends it back to /comment/perform_comment_action.
         if (!comment.id.isEmpty()) renderer.addRawField(8, commentMenu(comment, menuVideoId));
         return renderer;
+    }
+
+    /**
+     * commentRenderer field 59 {enum} picks the comment layout. Lrav.d in 17.03.38 (re-read after v157
+     * was wrong): raw 5 -> comment_infoline_above (name and time over the text), raw 1 -> backstage_post
+     * (the spread, community-post look, screenshot 85790), none -> comment_infoline_below. Same on 15.33/16.40.
+     */
+    private static int infolineAboveStyle() {
+        return 5;
     }
 
     /** The comment's ⋮ menu: Share for everyone, Delete only for the active account's own comment. */
@@ -5610,7 +6028,7 @@ final class YoutubeiResponses {
     private static byte[] creationLink(String title, int icon, String url) {
         com.viitube.proxy.proto.ProtoWriter link = new com.viitube.proxy.proto.ProtoWriter();
         link.writeString(1, url);
-        return creationButton(title, icon, 49548181, link.toByteArray()); // urlEndpoint
+        return creationButton(title, icon, 49679253, link.toByteArray()); // urlEndpoint
     }
 
     /**
