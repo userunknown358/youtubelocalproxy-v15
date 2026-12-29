@@ -144,6 +144,19 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    private static final class ResetInstance implements View.OnClickListener {
+        private final SettingsActivity screen;
+
+        ResetInstance(SettingsActivity screen) {
+            this.screen = screen;
+        }
+
+        @Override
+        public void onClick(View view) {
+            screen.resetInstance();
+        }
+    }
+
     private static final class ClearCache implements View.OnClickListener {
         private final SettingsActivity screen;
         private final Button button;
@@ -210,6 +223,8 @@ public class SettingsActivity extends Activity {
     private CheckBox captions;
     private CheckBox ryd;
     private EditText invidious;
+    private EditText invidiousList;
+    private CheckBox youtubeStreams, thirdParty, selfHost;
     private CheckBox poToken;
     private CheckBox preload;
     private CheckBox newLayout;
@@ -395,19 +410,55 @@ public class SettingsActivity extends Activity {
         option(screen, "Playback format", playbackModes,
                 "One file straight from YouTube is what the old apps play best. The qualities "
                         + "above 360p are put together on this phone out of the proxy's own "
-                        + "Invidious streams (no outside instance is ever used); \"Select in "
+                        + "Invidious streams, unless an instance option below is on; \"Select in "
                         + "app\" lists them all and leaves the choice to the app's own quality menu.");
+
+        youtubeStreams = new CheckBox(this);
+        youtubeStreams.setText("Play from YouTube's own servers");
+        youtubeStreams.setChecked(InvidiousLookup.youtubeFirst(config));
+        option(screen, null, youtubeStreams,
+                "YouTube is tried first; an instance switched on below is only used when that "
+                        + "fails. Off: enabled instances come first.");
+
+        boolean canUseThirdParty = InvidiousLookup.thirdPartyAllowed();
+        thirdParty = new CheckBox(this);
+        thirdParty.setText(canUseThirdParty ? "Use third-party Invidious instances"
+                : "Use third-party Invidious instances (Android 5.1 and older only)");
+        thirdParty.setChecked(InvidiousLookup.thirdParty(config));
+        thirdParty.setEnabled(canUseThirdParty);
+        option(screen, null, thirdParty,
+                "Plays videos through public Invidious servers run by other people, who can see "
+                        + "which videos are asked for. Off: the current playback system.");
+
+        invidiousList = new EditText(this);
+        invidiousList.setSingleLine(true);
+        invidiousList.setHint("https://host/list.json");
+        invidiousList.setText(config.getString("invidious_list_url",
+                InvidiousLookup.DEFAULT_LIST_URL));
+        invidiousList.setEnabled(canUseThirdParty);
+        option(screen, "Third-party instance list", invidiousList,
+                "A link to a JSON list of instances (its \"invidious\" field).");
+
+        selfHost = new CheckBox(this);
+        selfHost.setText("Use a self-hosted instance");
+        selfHost.setChecked(config.getBool("self_host_invidious", false));
+        option(screen, null, selfHost,
+                "An Invidious you run yourself on a PC, a Raspberry Pi or a server. It is asked "
+                        + "first for every video.");
 
         invidious = new EditText(this);
         invidious.setSingleLine(true);
         invidious.setHint("http://192.168.0.10:3000");
         invidious.setText(config.getString("invidious_instance", ""));
-        option(screen, "Your own Invidious server", invidious,
-                "Address of an Invidious you run yourself (on a PC, a Raspberry Pi or a server), "
-                        + "with http:// or https:// and the port. The proxy asks it first for "
-                        + "every video and plays the streams it relays; only this one server is "
-                        + "ever used, never anybody else's. Empty: the proxy uses only its own "
-                        + "lookups, which YouTube refuses without a token.");
+        option(screen, "Self-hosted instance address", invidious,
+                "With http:// or https:// and the port.");
+
+        Button reset = new Button(this);
+        reset.setText("Reset instance");
+        reset.setOnClickListener(new ResetInstance(this));
+        option(screen, null, reset,
+                "Removes the self-hosted address, turns that option off and forgets which "
+                        + "instances were used or failed. Takes effect at once.");
 
         boolean canMint = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M;
         poToken = new CheckBox(this);
@@ -883,6 +934,13 @@ public class SettingsActivity extends Activity {
         if (PLAYBACK.equals(category)) {
             config.setBool("po_token", poToken.isChecked());
             config.setString("invidious_instance", invidious.getText().toString().trim());
+            config.setBool("youtube_streams", youtubeStreams.isChecked());
+            config.setBool("self_host_invidious", selfHost.isChecked());
+            if (InvidiousLookup.thirdPartyAllowed()) {
+                config.setBool("third_party_invidious", thirdParty.isChecked());
+                config.setString("invidious_list_url", invidiousList.getText().toString().trim());
+            }
+            InvidiousLookup.reset();
             String mode = modeOfId(playbackModes.getCheckedRadioButtonId());
             config.setString("playback_mode", mode);
             config.setString("audio_quality", qualityOfId(audioQuality.getCheckedRadioButtonId()));
@@ -894,6 +952,21 @@ public class SettingsActivity extends Activity {
             Toast.makeText(this, "Could not save the settings", Toast.LENGTH_LONG).show();
             return false;
         }
+    }
+
+    void resetInstance() {
+        selfHost.setChecked(false);
+        invidious.setText("");
+        config.setBool("self_host_invidious", false);
+        config.setString("invidious_instance", "");
+        try {
+            config.save();
+        } catch (java.io.IOException e) {
+            Toast.makeText(this, "Could not save the settings", Toast.LENGTH_LONG).show();
+            return;
+        }
+        InvidiousLookup.reset();
+        Toast.makeText(this, "Instance reset", Toast.LENGTH_SHORT).show();
     }
 
     void clearCache(Button button) {

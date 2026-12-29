@@ -125,6 +125,11 @@ public final class AppVersion {
         return atLeast(EXPLORE_MAJOR, EXPLORE_MINOR);
     }
 
+    /** 13.0 to 15.19: Notifications tab in the bottom bar, and the Recent shelf as a card carousel. */
+    boolean isV13ToV1519() {
+        return atLeast(13, 0) && !atLeast(15, 20);
+    }
+
     /**
      * 15.33 up to (not including) 16.01: the classic bottom bar Home, Explore, Subscriptions,
      * Activity (notifications), Library. It has its own guide pivot-bar builder

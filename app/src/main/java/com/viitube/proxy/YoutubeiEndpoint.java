@@ -814,8 +814,9 @@ public class YoutubeiEndpoint implements Endpoint {
                 && config.getBool("header_create", false));
         if (showHeaderCamera) {
             bar.writeBytes(4, bytesField(TOPBAR_BUTTON, camera.toByteArray()));
-            bar.writeBytes(4, bytesField(TOPBAR_BUTTON, notificationsButton().toByteArray()));
-        } else {
+        }
+        // 13.0 to 15.19 have Notifications in the bottom bar, so the header has no bell.
+        if (!AppVersion.current().isV13ToV1519()) {
             bar.writeBytes(4, bytesField(TOPBAR_BUTTON, notificationsButton().toByteArray()));
         }
         bar.writeBytes(4, bytesField(TOPBAR_BUTTON, search.toByteArray()));
@@ -1461,11 +1462,11 @@ public class YoutubeiEndpoint implements Endpoint {
                 // 14.38 / 15.33+: Recent shelf, History / Your videos / Purchases / Watch later, Playlists.
                 boolean alphabetical = YoutubeiResponses.LIBRARY_SORT_AZ.equals(request.getParams());
                 return protobuf(YoutubeiResponses.library(playlists,
-                        InnertubeEndpoint.watchHistory(YoutubeiResponses.RECENT_SHELF_SIZE, config),
+                        recentVideos(config),
                         ownChannel(config), alphabetical));
             }
             return protobuf(YoutubeiResponses.library(playlists,
-                    InnertubeEndpoint.watchHistory(YoutubeiResponses.RECENT_SHELF_SIZE, config)));
+                    recentVideos(config)));
         }
         if (id.startsWith("FEaccount")) return protobuf(YoutubeiResponses.account());
         if (id.startsWith("VL")) {
@@ -2572,7 +2573,10 @@ public class YoutubeiEndpoint implements Endpoint {
         }
         // These apps switch to the file with only sound the moment the screen goes off, so it
         // is made ready here, while the video is still being asked for.
-        AudioWarmup.prepare(videoId, config, player);
+        // The next video of a playlist is asked about while this one plays: nothing is prepared
+        // for it then, so the playing one keeps the link to itself.
+        boolean prefetch = NowPlaying.otherThan(videoId);
+        if (!prefetch) AudioWarmup.prepare(videoId, config, player);
         String url = PlayerLookup.findProgressive360pUrl(player);
         // Which qualities the app offers and which one it starts with. 360p comes straight from
         // YouTube; everything above it is muxed by this proxy out of the streams of the Invidious
@@ -2593,7 +2597,14 @@ public class YoutubeiEndpoint implements Endpoint {
         // are not signed in and instances cannot see it.
         boolean tooLongToMux = small != null && (info.lengthSeconds > MUX_MAX_SECONDS
                 || PlayerLookup.isOwnPrivate(videoId));
-        if (tooLongToMux && !"360p".equals(mode)) {
+        // Below Android 6.0 a long video is tried as YouTube's own HLS playlist. The address
+        // has to say m3u8, which is how these players know what they were given.
+        boolean hls = android.os.Build.VERSION.SDK_INT < 23 && info.lengthSeconds > MUX_MAX_SECONDS
+                && !PlayerLookup.isOwnPrivate(videoId) && HlsEndpoint.prepare(videoId, config);
+        if (hls) {
+            info.formats.add(YoutubeiResponses.progressive360p(
+                    "http://" + host(session) + "/hls/" + videoId + "/index.m3u8?v=1"));
+        } else if (tooLongToMux && !"360p".equals(mode)) {
             android.util.Log.i(TAG, videoId + ": " + info.lengthSeconds + "s, private or too long to mux, 360p only");
             info.formats.add(small);
         } else if (withInstance && "select".equals(mode)) {
@@ -2617,7 +2628,7 @@ public class YoutubeiEndpoint implements Endpoint {
             if (!has360 && small != null) info.formats.add(0, small);
             // The app keeps picking the quality it picked last time; that one is built ahead.
             int picked = VideoRedirectEndpoint.lastSelected;
-            if (picked > 0 && (picked != 360 || small == null)) {
+            if (!prefetch && picked > 0 && (picked != 360 || small == null)) {
                 VideoRedirectEndpoint.warm(videoId, config, picked,
                         VideoRedirectEndpoint.newPlayer(session.getHeaders().get("user-agent")));
             }
@@ -2636,7 +2647,7 @@ public class YoutubeiEndpoint implements Endpoint {
                     : YoutubeiResponses.muxedQuality(height, proxy + "?q=" + height));
             // The muxed file is built now, while the app is still opening the video, so the
             // request for it finds the work done or under way.
-            if (withInstance && (mode.startsWith("mux"))) {
+            if (!prefetch && withInstance && (mode.startsWith("mux"))) {
                 VideoRedirectEndpoint.warm(videoId, config,
                         VideoRedirectEndpoint.appCapsAt720 ? Math.min(720, height) : height,
                         VideoRedirectEndpoint.newPlayer(session.getHeaders().get("user-agent")));
@@ -3298,5 +3309,28 @@ public class YoutubeiEndpoint implements Endpoint {
         StringBuilder id = new StringBuilder(length);
         for (int i = 0; i < length; i++) id.append(chars.charAt(random.nextInt(chars.length())));
         return id.toString();
+    }
+
+    /**
+     * The videos of the Library's Recent shelf: the watch history or, when there is none, the
+     * videos in Watch later. The playlist is only read.
+     */
+    private static List<InnertubeEndpoint.Video> recentVideos(Config config) {
+        int size = YoutubeiResponses.RECENT_SHELF_SIZE;
+        List<InnertubeEndpoint.Video> recent = InnertubeEndpoint.watchHistory(size, config);
+        if (!recent.isEmpty() || !YouTubeAuth.signedIn()) return recent;
+        try {
+            for (InnertubeEndpoint.Video video
+                    : PlaylistEndpoint.fetchPlaylist("WL", size * 2, config).videos) {
+                // Removed and private entries have no channel; there is nothing to play.
+                if (!InnertubeEndpoint.isValidVideoId(video.id) || video.title.trim().isEmpty()
+                        || video.channel.trim().isEmpty()) continue;
+                recent.add(video);
+                if (recent.size() >= size) break;
+            }
+        } catch (Exception e) {
+            android.util.Log.w(TAG, "Recent: Watch later failed: " + e);
+        }
+        return recent;
     }
 }

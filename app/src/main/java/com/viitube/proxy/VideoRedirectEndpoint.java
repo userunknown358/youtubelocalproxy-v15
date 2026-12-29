@@ -29,12 +29,30 @@ public class VideoRedirectEndpoint implements Endpoint {
      * Range headers, so the layout is kept per video.
      */
     /** YouTube answers 403 past about a minute when a URL needs a PO token: probe the end. */
+    private static String userAgentFor(String url) {
+        return InvidiousLookup.isYouTubeHost(url) ? PlayerLookup.streamUserAgent(url)
+                : InvidiousLookup.COMMUNITY_USER_AGENT;
+    }
+
+    /** Whether the last bytes of a looked-up link can be read; true when its size is unknown. */
+    private static boolean playsToEnd(JSONObject format, String url) {
+        long length = format.optLong("contentLength", 0);
+        if (length <= 1024) return true;
+        try {
+            HttpClient.getRange(url, length - 1024, length - 1, userAgentFor(url));
+            return true;
+        } catch (java.io.IOException e) {
+            android.util.Log.w("Mp4Mux", "looked-up link refused: " + e.getMessage());
+            return false;
+        }
+    }
+
     private static boolean endReachable(JSONObject format) {
         long length = format.optLong("contentLength", 0);
         if (length <= 0) return false;
         try {
-            HttpClient.getRange(PlayerLookup.formatUrl(format), length - 1024, length - 1,
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+            String url = PlayerLookup.formatUrl(format);
+            HttpClient.getRange(url, length - 1024, length - 1, userAgentFor(url));
             return true;
         } catch (java.io.IOException e) {
             android.util.Log.i("Mp4Mux", "itag " + format.optInt("itag") + " stops early: " + e.getMessage());
@@ -111,7 +129,8 @@ public class VideoRedirectEndpoint implements Endpoint {
         synchronized (PLANS) {
             plan = PLANS.get(planKey);
         }
-        if (plan != null && System.currentTimeMillis() - plan.createdAt <= PLAN_MAX_AGE_MS) return plan;
+        if (plan != null && System.currentTimeMillis() - plan.createdAt <= PLAN_MAX_AGE_MS
+                && plan.createdAt > Mp4Mux.refusedAt) return plan;
         Object created = new Object();
         Object existing = PLAN_LOCKS.putIfAbsent(planKey, created);
         Object lock = existing != null ? existing : created;
@@ -120,7 +139,8 @@ public class VideoRedirectEndpoint implements Endpoint {
                 synchronized (PLANS) {
                     plan = PLANS.get(planKey);
                 }
-                if (plan != null && System.currentTimeMillis() - plan.createdAt <= PLAN_MAX_AGE_MS) {
+                if (plan != null && System.currentTimeMillis() - plan.createdAt <= PLAN_MAX_AGE_MS
+                        && plan.createdAt > Mp4Mux.refusedAt) {
                     return plan;
                 }
                 long started = System.currentTimeMillis();
@@ -128,8 +148,17 @@ public class VideoRedirectEndpoint implements Endpoint {
                 String[] urls = null;
                 // An Invidious instance serves the two streams itself, so they stay reachable
                 // past the first minute; YouTube's own links do not without a PO token.
-                InvidiousLookup.Streams instance = InvidiousLookup.streams(videoId, config);
-                InvidiousLookup.Pair pair = instance == null ? null : instance.pair(maxHeight);
+                InvidiousLookup.Pair pair = null;
+                for (int attempt = 0; attempt < 3 && pair == null; attempt++) {
+                    InvidiousLookup.Streams instance = InvidiousLookup.streams(videoId, config);
+                    pair = instance == null ? null : instance.pair(maxHeight);
+                    if (pair == null) break;
+                    if (!playsToEnd(pair.video, pair.videoUrl)
+                            || !playsToEnd(pair.audio, pair.audioUrl)) {
+                        InvidiousLookup.forget(videoId);
+                        pair = null;
+                    }
+                }
                 if (pair != null) {
                     formats = new JSONObject[]{pair.video, pair.audio};
                     urls = new String[]{pair.videoUrl, pair.audioUrl};
@@ -151,10 +180,14 @@ public class VideoRedirectEndpoint implements Endpoint {
                     urls = new String[]{PlayerLookup.formatUrl(formats[0]),
                             PlayerLookup.formatUrl(formats[1])};
                 }
+                for (int i = 0; i < 2; i++) {
+                    Mp4Mux.renewable(urls[i], new Renew(videoId, config, formats[i].optInt("itag"),
+                            formats[i].optString("contentLength", "0")));
+                }
                 // The same two files (format and size) always give the same plan.
                 String diskKey = videoId + "_" + formats[0].optInt("itag") + "_" + formats[1].optInt("itag")
                         + "_" + formats[0].optString("contentLength", "0") + "_"
-                        + formats[1].optString("contentLength", "0") + (newPlayer ? "_n" : "_o");
+                        + formats[1].optString("contentLength", "0") + (newPlayer ? "_n" : "_o") + "_2";
                 byte[] stored = DiskCache.get(PLAN_AREA, diskKey);
                 if (stored != null) {
                     try {
@@ -200,6 +233,24 @@ public class VideoRedirectEndpoint implements Endpoint {
      * Starts building the muxed file of a video the app is about to play (its player request
      * came in), so the stream request that follows finds it ready or half done.
      */
+    private static final class Renew implements Mp4Mux.Renewer {
+        private final String videoId, contentLength;
+        private final Config config;
+        private final int itag;
+
+        Renew(String videoId, Config config, int itag, String contentLength) {
+            this.videoId = videoId;
+            this.config = config;
+            this.itag = itag;
+            this.contentLength = contentLength;
+        }
+
+        @Override
+        public String renew() {
+            return PlayerLookup.renewedUrl(videoId, config, itag, contentLength);
+        }
+    }
+
     static void warm(String videoId, Config config, int maxHeight, boolean newPlayer) {
         WARMERS.execute(new Warm(videoId, config, maxHeight, newPlayer));
     }
@@ -268,6 +319,7 @@ public class VideoRedirectEndpoint implements Endpoint {
             return NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.BAD_REQUEST,
                     "text/plain", "missing/invalid video id");
         }
+        NowPlaying.requested(videoId);
 
         // Read on every request so a format change in the app applies to the next video.
         String mode = config.getString("playback_mode", "360p");
@@ -278,6 +330,17 @@ public class VideoRedirectEndpoint implements Endpoint {
         // 1080p, so the warm-up builds 720p from now on.
         if ("mux1080".equals(mode) && wanted == 720) appCapsAt720 = true;
         if ("select".equals(mode) && wanted > 0) lastSelected = wanted;
+        // Third-party mode (below Android 6.0): 360p comes from the instance when it has it.
+        if (InvidiousLookup.thirdParty(config) && !InvidiousLookup.youtubeFirst(config)
+                && (wanted == 360 || (wanted == 0 && "360p".equals(mode)))) {
+            for (int attempt = 0; attempt < 3; attempt++) {
+                String single = InvidiousLookup.progressiveUrl(videoId, config);
+                if (single == null) break;
+                NanoHTTPD.Response relayed = relay(session, single);
+                if (relayed != null) return relayed;
+                InvidiousLookup.forget(videoId);
+            }
+        }
         if (wanted == 360) {
             // 360p plays straight from YouTube, with no instance in between.
             JSONObject direct = PlayerLookup.fetchPlaybackPlayer(videoId, config, "360p");
@@ -329,6 +392,15 @@ public class VideoRedirectEndpoint implements Endpoint {
         }
 
         if (url == null) {
+            // Some videos have no single 360p file from any client, while the separate picture
+            // and sound streams are there: build the file out of those.
+            try {
+                android.util.Log.i("VideoRedirect", "No direct 360p link for " + videoId
+                        + ", muxing instead");
+                return muxed(session, videoId, config, 360);
+            } catch (Exception e) {
+                android.util.Log.w("VideoRedirect", "No muxed 360p for " + videoId + ": " + e);
+            }
             JSONObject playability = player.optJSONObject("playabilityStatus");
             String playabilityStatus = playability == null ? "" : playability.optString("status", "");
             String playabilityReason = playability == null ? "" : playability.optString("reason", "");
@@ -431,13 +503,15 @@ public class VideoRedirectEndpoint implements Endpoint {
 
     /** The relayed stream, or null when the link is not YouTube's or YouTube refuses it. */
     private static NanoHTTPD.Response relay(NanoHTTPD.IHTTPSession session, String url) {
-        if (!InvidiousLookup.isYouTubeHost(url)) return null;
+        // Old phones often cannot open an instance's link themselves, so it is relayed too.
+        boolean youtube = InvidiousLookup.isYouTubeHost(url);
+        if (!youtube && android.os.Build.VERSION.SDK_INT >= 23) return null;
         java.net.HttpURLConnection conn = null;
         try {
             conn = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(30000);
-            conn.setRequestProperty("User-Agent", PlayerLookup.streamUserAgent(url));
+            conn.setRequestProperty("User-Agent", userAgentFor(url));
             conn.setRequestProperty("Accept-Encoding", "identity");
             String range = session.getHeaders().get("range");
             if (range != null) conn.setRequestProperty("Range", range);
@@ -483,6 +557,12 @@ public class VideoRedirectEndpoint implements Endpoint {
         RelayStream(java.io.InputStream in, java.net.HttpURLConnection conn) {
             super(in);
             this.conn = conn;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws java.io.IOException {
+            NowPlaying.sending();
+            return super.read(buffer, offset, length);
         }
 
         @Override

@@ -133,6 +133,10 @@ public class PlayerLookup {
      * ANDROID_VR versions still get complete files for some videos, so they come first.
      */
     private static final PlayerProfile[] MUX_PROFILES = {
+        // YouTube's creator app for iPhone: its H.264 links play to the end without a token.
+        new PlayerProfile("IOS_PRODUCER", "0.147.945",
+            "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            "92", "MOBILE", "iPhone", "18.3.2.22D82", "Apple", "iPhone16,2", "", 0),
         new PlayerProfile("ANDROID_VR", "1.62.27", String.format(VR_USER_AGENT_FORMAT, "1.62.27"),
             "28", "", "Android", "12L", "Oculus", "Quest 3", "", 32),
         new PlayerProfile("ANDROID_VR", "1.65.10", String.format(VR_USER_AGENT_FORMAT, "1.65.10"),
@@ -837,6 +841,61 @@ public class PlayerLookup {
     }
 
     /** Direct (deciphered) URL of an adaptive format, with the token of this session on it. */
+    /** A new link to the same file of a video (same itag and size), or null. */
+    static String renewedUrl(String videoId, Config config, int itag, String contentLength) {
+        synchronized (PLAYER_CACHE) {
+            Iterator<String> keys = PLAYER_CACHE.keySet().iterator();
+            while (keys.hasNext()) {
+                if (keys.next().startsWith("player:" + videoId + ":")) keys.remove();
+            }
+        }
+        for (PlayerProfile profile : MUX_PROFILES) {
+            if (!"IOS_PRODUCER".equals(profile.name)) continue;
+            try {
+                JSONArray formats = adaptiveFormats(fetchProfilePlayer(videoId, config, profile));
+                for (int i = 0; formats != null && i < formats.length(); i++) {
+                    JSONObject format = formats.optJSONObject(i);
+                    if (format != null && format.optInt("itag") == itag
+                            && contentLength.equals(format.optString("contentLength", "0"))) {
+                        return playableFormatUrl(format);
+                    }
+                }
+            } catch (Exception e) {
+                android.util.Log.w("PlayerLookup", "Could not renew a link: " + e.getMessage());
+            }
+        }
+        return null;
+    }
+
+    /** {client, HLS playlist address, user agent} for every client that offers one. */
+    static java.util.List<String[]> hlsManifests(String videoId, Config config) {
+        java.util.List<PlayerProfile> profiles = new java.util.ArrayList<PlayerProfile>();
+        for (PlayerProfile profile : MUX_PROFILES) {
+            if ("IOS_PRODUCER".equals(profile.name)) profiles.add(profile);
+        }
+        for (PlayerProfile profile : PLAYBACK_PROFILES) {
+            if ("IOS".equals(profile.name)) profiles.add(0, profile);
+            else profiles.add(profile);
+        }
+        java.util.List<String[]> found = new java.util.ArrayList<String[]>();
+        for (PlayerProfile profile : profiles) {
+            try {
+                JSONObject data = fetchProfilePlayer(videoId, config, profile)
+                        .optJSONObject("streamingData");
+                String url = data == null ? "" : data.optString("hlsManifestUrl", "");
+                if (url.isEmpty()) {
+                    android.util.Log.i("Hls", profile.name + " offers no playlist");
+                } else {
+                    found.add(new String[]{profile.name, url, profile.userAgent});
+                    break;
+                }
+            } catch (Exception e) {
+                android.util.Log.w("Hls", profile.name + ": " + e.getMessage());
+            }
+        }
+        return found;
+    }
+
     public static String formatUrl(JSONObject format) {
         return playableFormatUrl(format);
     }

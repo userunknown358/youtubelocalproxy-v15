@@ -3,6 +3,68 @@
 - `infolineAboveStyle()` returns 5 again. Cache key comments_v8_. versionCode 128 / 0.5.120.
 - Still open (target 85768): icons level and the reply icon without count. In 85788 (v156 look) the dislike and reply icons sit about 3-4 dp lower than like; the target's like is the filled (selected) icon. Untested idea: the icon enums (LIKE 160, DISLIKE 51, COMMENT 243) map to drawables with different padding; compare them in the dex (icon enum -> drawable switch) and pick the ones that line up.
 
+## Source v112: larger channel pictures on Subscriptions (built, not device-tested)
+
+- 13.0 to 15.32 get the same large channel bar as 15.33.
+
+## Source v111: no header bell on 13.0 to 15.19 (built, not device-tested)
+
+- Those versions keep Notifications in the bottom bar only.
+
+## Source v110: videos with no direct 360p link (built, not device-tested)
+
+- When no client gives a 360p file, the video is muxed from the separate streams before giving up.
+
+## Source v109: stutter in playlists (built, not device-tested)
+
+- While one video is being played, no muxed file or background sound is prepared for another.
+
+## Source v108: HLS experiment for long videos (built, not device-tested)
+
+- Android below 6.0, videos over 22 minutes: YouTube's HLS playlist (up to 360p) relayed by the proxy when a client offers one; otherwise as before.
+
+## Source v107: 401 partway through long videos (built, not device-tested)
+
+- A refused media link is looked up again and the download carries on (preparing and playing).
+- Fragment headers are read 12 at a time instead of 32.
+
+## Source v106: long videos on small-heap phones (built, not device-tested)
+
+- Classic MP4 up to 3000 fragments on every device (small heaps were limited to 500, about 28 minutes).
+- Stored mux plans from older builds are not reused.
+
+## Source v105: YouTube's own servers first (built, not device-tested)
+
+- New option, on by default: streams come from YouTube; enabled instances are only a fallback.
+
+## Source v104: 13.0 to 15.19 (built, not device-tested)
+
+- Recent shelf sent as the item-section card carousel (library-recent); replaces the v99 compact cards.
+- Notifications tab added to the bottom bar.
+
+## Source v103: 403s and stutter from a 4.4 log (built, not device-tested)
+
+- IOS_PRODUCER client (from the main branch) is tried first for video and audio streams.
+- Removed the timer that cleared every cache every 7 seconds; the Clear cache button stays.
+
+## Source v102: refused links on Android 4.4 (built, not device-tested)
+
+- Looked-up video/audio links are tested at their end before muxing; refused ones fall through to another instance or client.
+- Below Android 6 instance links are relayed by the proxy. A 403 during playback drops the cached plan and lookups.
+
+## Source v100: Recent falls back to Watch later (built, not device-tested)
+
+- With an empty watch history the Library's Recent shelf lists Watch later videos (read only, title unchanged).
+
+## Source v99: Recent shelf on 14.x (built, not device-tested)
+
+- 14.x gets the Recent shelf with compact cards (14.38+ used the 15.33 vertical card), also when the account has no playlists. Signed in only.
+
+## Source v98: Invidious instance options (compiled only, not device-tested)
+
+- Android below 6.0: optional third-party instances from a JSON list (off by default), with the proxy's own lookups as fallback.
+- Self-hosted instance is now an option (off by default) with a Reset instance button. An address saved earlier is ignored until the option is ticked.
+
 ## v157 (source v88): 17.x comment layout value corrected, icons level (`YoutubeLocalProxy-v157.apk`, built, NOT device-tested)
 - Screenshot 85788: like/dislike/reply icons not level and "5 REPLIES" below. User: YouTube's own 17.03 drew the row level (as 85768).
 - Cause (17.03.38 dex, `Lrav.d`): commentRenderer field 59 {enum}: raw 1 -> `comment_infoline_above` (0x7f0e00ff), raw 5 -> `backstage_post` (0x7f0e007f, the community post layout with postv21 toolbar sizes), none -> `comment_infoline_below`. The proxy sent 5 (right for 15.33/16.40, wrong for 17.x). Now `infolineAboveStyle()`: 1 for 17.0+, 5 below.

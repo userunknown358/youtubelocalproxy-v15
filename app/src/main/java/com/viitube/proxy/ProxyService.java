@@ -26,20 +26,6 @@ public class ProxyService extends Service {
     private boolean port443RedirectApplied;
     private LocalCertificate installedCertificate;
 
-    private final android.os.Handler cacheClearHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-    private final Runnable cacheClearTask = new Runnable() {
-        @Override
-        public void run() {
-            try {
-                CacheReset.clear(ProxyService.this);
-                android.util.Log.i("ProxyService", "Auto-cleared cache (every 7s)");
-            } catch (Exception e) {
-                android.util.Log.w("ProxyService", "Auto-clear cache failed", e);
-            }
-            cacheClearHandler.postDelayed(this, 7000);
-        }
-    };
-
     @Override
     public void onCreate() {
         super.onCreate();
@@ -73,7 +59,6 @@ public class ProxyService extends Service {
             startHttps(config);
         }
 
-        cacheClearHandler.postDelayed(cacheClearTask, 7000);
 
         Notification notification = buildNotification(port);
         startForeground(1, notification);
@@ -177,7 +162,6 @@ public class ProxyService extends Service {
 
     @Override
     public void onDestroy() {
-        cacheClearHandler.removeCallbacks(cacheClearTask);
         PlayerLookup.clearPlayerCache(this);
         stopHttps();
         if (server != null) {

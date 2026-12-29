@@ -112,8 +112,9 @@ final class Mp4Mux {
         Source video = loadSource(videoFormat, videoUrl, 1);
         Source audio = loadSource(audioFormat, audioUrl, 2);
         int fragments = video.pieces.size() + audio.pieces.size();
-        if (fragments <= CLASSIC_MAX_FRAGMENTS
-                && !(MemoryBudget.SMALL_HEAP && fragments > CLASSIC_MAX_FRAGMENTS / 6)) {
+        // No lower limit for small heaps: it sent videos over about half an hour to the fragmented
+        // layout, which old players cannot show. Headers are read a bounded number at a time.
+        if (fragments <= CLASSIC_MAX_FRAGMENTS) {
             return prepareClassic(video, audio);
         }
         return prepareFragmented(video, audio);
@@ -411,7 +412,7 @@ final class Mp4Mux {
      * instance's latency, not the link: more of them at once is what makes the classic layout
      * start sooner (sixteen, the size of the keep-alive pool).
      */
-    private static final ExecutorService HEADERS = Executors.newFixedThreadPool(32, new DownloadThreads());
+    private static final ExecutorService HEADERS = Executors.newFixedThreadPool(12, new DownloadThreads());
 
     /**
      * The audio stream of a video, remuxed from its fragments into one classic MP4 (a single moov
@@ -430,6 +431,9 @@ final class Mp4Mux {
         BUFFERS.remove(id);
     }
 
+    /** When a media link was last refused; plans made before then are built again. */
+    static volatile long refusedAt;
+
     /** Bytes of a source: out of the in-memory buffer for a "mem:" url, over HTTP otherwise. */
     private static byte[] read(String url, long start, long end) throws IOException {
         if (url.startsWith("mem:")) {
@@ -442,8 +446,63 @@ final class Mp4Mux {
             System.arraycopy(data, from, out, 0, out.length);
             return out;
         }
-        // A YouTube link is tied to the client that asked for it and is refused (403) when
-        // fetched with another user agent, so the link's own client decides the user agent.
+        // YouTube's creator-app links are refused (401/403) after many range requests, which
+        // only long videos reach. A newly looked-up link to the same file carries on.
+        for (int renewals = 0; ; renewals++) {
+            String current = RENEWED.containsKey(url) ? RENEWED.get(url) : url;
+            try {
+                return readOnce(current, start, end);
+            } catch (IOException e) {
+                String message = String.valueOf(e.getMessage());
+                boolean refused = message.contains("401") || message.contains("403");
+                if (refused && renewals < 3 && renew(url, current)) continue;
+                if (refused) {
+                    refusedAt = System.currentTimeMillis();
+                    InvidiousLookup.clearMemory();
+                }
+                throw e;
+            }
+        }
+    }
+
+    /** Looks a link up again; null when that gives nothing new. */
+    interface Renewer {
+        String renew();
+    }
+
+    private static final java.util.Map<String, Renewer> RENEWERS =
+            new java.util.concurrent.ConcurrentHashMap<String, Renewer>();
+    /** First link of a file to the one in use now. */
+    private static final java.util.Map<String, String> RENEWED =
+            new java.util.concurrent.ConcurrentHashMap<String, String>();
+
+    static void renewable(String url, Renewer renewer) {
+        RENEWERS.put(url, renewer);
+        RENEWED.remove(url);
+    }
+
+    /** True when there is another link to try in place of the refused one. */
+    private static synchronized boolean renew(String url, String refused) {
+        String current = RENEWED.containsKey(url) ? RENEWED.get(url) : url;
+        if (!current.equals(refused)) return true;    // another thread has renewed it already
+        Renewer renewer = RENEWERS.get(url);
+        if (renewer == null) return false;
+        try {
+            Thread.sleep(1000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        String fresh = renewer.renew();
+        if (fresh == null || fresh.isEmpty() || fresh.equals(refused)) return false;
+        RENEWED.put(url, fresh);
+        android.util.Log.i("Mp4Mux", "link refused, carrying on with a new one");
+        return true;
+    }
+
+    private static byte[] readOnce(String url, long start, long end) throws IOException {
+        // A YouTube link is tied to the client that asked for it and is refused when fetched with
+        // another user agent, so the link's own client decides the user agent.
         boolean youtube = InvidiousLookup.isYouTubeHost(url);
         try {
             return HttpClient.getRange(url, start, end,
@@ -581,7 +640,7 @@ final class Mp4Mux {
      * asking for all at once means hundreds of answers waiting in memory at the same time, which
      * on a phone of 2013 is the whole heap. The rest is asked for as the read moves along.
      */
-    private static final int HEADERS_IN_FLIGHT = 96;
+    private static final int HEADERS_IN_FLIGHT = 24;
 
     /** Builds the sample tables of a track from its fragment headers (downloaded in parallel). */
     private static List<Future<byte[]>> requestHeaders(Source source) {
@@ -1133,6 +1192,7 @@ final class Mp4Mux {
 
         @Override
         public int read(byte[] buffer, int offset, int length) throws IOException {
+            NowPlaying.sending();
             while (data == null || position >= end) {
                 if (closed || !load(index + 1)) return -1;
             }

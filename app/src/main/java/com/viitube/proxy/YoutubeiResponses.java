@@ -1518,7 +1518,10 @@ final class YoutubeiResponses {
      * icons, then the account's playlists as compact rows (thumbnail, title, count).
      */
     static byte[] library(List<String[]> playlists, List<InnertubeEndpoint.Video> recent) {
-        if (playlists.isEmpty()) return library();
+        // 14.x keeps its Recent shelf even when the account has no playlists.
+        if (playlists.isEmpty() && (recent.isEmpty() || !AppVersion.current().atLeast(14, 0))) {
+            return library();
+        }
         String[] watchLater = null;
         String[] liked = null;
         for (String[] playlist : playlists) {
@@ -1546,7 +1549,9 @@ final class YoutubeiResponses {
         // Recent, a sideways carousel, above the playlists.
         VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs tab =
                 tab("FElibrary", tr("Library"), true, 0, recent.isEmpty()
-                        ? content : recentShelf(recent, System.currentTimeMillis(), true));
+                        ? content : AppVersion.current().isV13ToV1519()
+                        ? recentSection(recent, System.currentTimeMillis())
+                        : recentShelf(recent, System.currentTimeMillis(), true));
         if (!recent.isEmpty()) tab.getTabRender(0).getContentsEntry(0).getContentArray(0).addC(content);
         VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer tabs =
                 new VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer().addTab(tab);
@@ -1635,7 +1640,8 @@ final class YoutubeiResponses {
         VideoListProto.ShelfRenderer.Contents.ShelfContents cards =
                 new VideoListProto.ShelfRenderer.Contents.ShelfContents();
         int shown = 0;
-        boolean verticalCards = AppVersion.current().atLeast(14, 38);
+        // Compact cards are drawn as a vertical list; the carousel needs the vertical card.
+        boolean verticalCards = AppVersion.current().atLeast(13, 0);
         for (InnertubeEndpoint.Video video : recent) {
             if (shown++ >= RECENT_SHELF_SIZE) break;
             // Vertical cards draw watch progress themselves; only the old compact cards need it
@@ -1744,7 +1750,8 @@ final class YoutubeiResponses {
 
         // 1) The titled Recent carousel first (17.01+: an item section like the client's own
         // Library, which has no card slot in a bare shelf), then the links group with History.
-        boolean recentInSection = AppVersion.current().atLeast(17, 1);
+        boolean recentInSection = AppVersion.current().atLeast(17, 1)
+                || AppVersion.current().isV13ToV1519();
         if (!recent.isEmpty()) {
             parts.add(recentInSection ? recentSection(recent, now) : recentShelf(recent, now, true));
         }
@@ -2170,9 +2177,9 @@ final class YoutubeiResponses {
         if (channelBar != null && !channelBar.isEmpty()) {
             List<com.viitube.proxy.proto.ChannelBarProto.Channel> channels =
                     new java.util.ArrayList<com.viitube.proxy.proto.ChannelBarProto.Channel>();
-            // 15.33+: the pictures are made by the proxy (ChannelAvatarEndpoint), real 192 px
+            // 13.0+: the pictures are made by the proxy (ChannelAvatarEndpoint), real 192 px
             // circles like the Trending categories' pictures, instead of YouTube's small avatar.
-            boolean proxyAvatars = AppVersion.current().atLeast(15, 33);
+            boolean proxyAvatars = AppVersion.current().atLeast(13, 0);
             for (String[] channel : channelBar) {
                 String avatar = avatarOrDefault(channel[2]);
                 if (proxyAvatars) avatar = ChannelAvatarEndpoint.proxyUrl(avatar);
@@ -2183,7 +2190,7 @@ final class YoutubeiResponses {
             // This uses the same FEchannels browse endpoint as the native trailing arrow, but
             // avoids rendering that arrow so the blue ALL label takes its place.
             bar = new com.viitube.proxy.proto.ChannelBarProto(channels);
-            // 15.33+: the 60dp style with the names under the pictures (the proxy's 192 px circles).
+            // 13.0+: the 60dp style with the names under the pictures (the proxy's 192 px circles).
             bar = proxyAvatars ? bar.withLargerTitles() : bar.withTitles();
             // ALL is the client's pinned button at the right edge (outside the scrolling list), so it
             // stays visible however far the channels are scrolled.
@@ -6154,10 +6161,15 @@ final class YoutubeiResponses {
                         atLeast1533 ? "Explore" : "Trending",
                         atLeast1533 ? ICON_PIVOT_EXPLORE : ICON_TAB_TRENDING));
         if (createInClassicPivot(config)) bar.addItems(createPivotItem(config)); // same button as 16.01+
+        bar.addItems(pivotItem("FEsubscriptions", "Subscriptions", ICON_PIVOT_SUBSCRIPTIONS));
+        if (AppVersion.current().isV13ToV1519()) bar.addItems(notificationsPivotItem());
         return bar
-                .addItems(pivotItem("FEsubscriptions", "Subscriptions", ICON_PIVOT_SUBSCRIPTIONS))
                 .addItems(pivotItem("FElibrary", "Library",
                         atLeast1533 ? ICON_PIVOT_LIBRARY_1533 : ICON_PIVOT_LIBRARY));
+    }
+
+    private static AndroidGuideProto.PivotBarItem notificationsPivotItem() {
+        return pivotItem("FEnotifications_inbox", "Notifications", ICON_PIVOT_NOTIFICATIONS);
     }
 
     /** "Add the create button to the pivot bar" (15.33 to 15.49, signed in). */
@@ -6223,6 +6235,7 @@ final class YoutubeiResponses {
                     : pivotItem("FEtrending", "Trending", ICON_PIVOT_TRENDING));
             bar.addItems(pivotItem("FEsubscriptions", "Subscriptions",
                     ICON_PIVOT_SUBSCRIPTIONS));
+            if (AppVersion.current().isV13ToV1519()) bar.addItems(notificationsPivotItem());
             bar.addItems(pivotItem("FElibrary", "Library",
                     newIcons ? ICON_PIVOT_LIBRARY_16 : ICON_PIVOT_LIBRARY));
         }

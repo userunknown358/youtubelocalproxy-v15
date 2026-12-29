@@ -59,6 +59,54 @@ final class InvidiousLookup {
             return at != null && System.currentTimeMillis() - at.longValue() < INSTANCE_COOLDOWN_MS;
         }
     }
+    /** Public instances are only for Android older than 6.0; newer phones never use them. */
+    static boolean thirdPartyAllowed() {
+        return android.os.Build.VERSION.SDK_INT < 23;
+    }
+
+    /** Whether public instances are switched on (off to begin with). */
+    static boolean thirdParty(Config config) {
+        return thirdPartyAllowed() && config.getBool("third_party_invidious", false);
+    }
+
+    /** The self-hosted server, or "" while that option is off or has no address. */
+    private static String ownInstance(Config config) {
+        return config.getBool("self_host_invidious", false)
+                ? normalize(config.getString("invidious_instance", "")) : "";
+    }
+
+    /** Whether YouTube's own servers are tried before any instance (on to begin with). */
+    static boolean youtubeFirst(Config config) {
+        return config.getBool("youtube_streams", true);
+    }
+
+    /** Videos whose links from YouTube were refused: video id to time. */
+    private static final Map<String, Long> YOUTUBE_REFUSED = new java.util.HashMap<String, Long>();
+
+    private static boolean youtubeRefused(String videoId) {
+        synchronized (YOUTUBE_REFUSED) {
+            Long at = YOUTUBE_REFUSED.get(videoId);
+            return at != null && System.currentTimeMillis() - at.longValue() < 10L * 60 * 1000;
+        }
+    }
+
+    /** Forgets every lookup and every failed instance, after the instance settings changed. */
+    static void reset() {
+        clearMemory();
+        synchronized (YOUTUBE_REFUSED) {
+            YOUTUBE_REFUSED.clear();
+        }
+        synchronized (FAILED_INSTANCES) {
+            FAILED_INSTANCES.clear();
+        }
+        synchronized (FAILED) {
+            FAILED.clear();
+        }
+        synchronized (InvidiousLookup.class) {
+            listCache = null;
+        }
+    }
+
     /** {url, List<String> instances, timestamp} - the parsed instance list, cached. */
     private static Object[] listCache;
 
@@ -93,13 +141,29 @@ final class InvidiousLookup {
      * it sees too much anonymous traffic from it). Instances that failed a moment ago go last.
      */
     static List<String> instances(Config config) {
-        // Only the person's own server (a self-hosted Invidious they typed in) and the proxy's
-        // own lookups. No public instance and no list of them is ever used for playback.
-        List<String> own = new ArrayList<String>();
-        String manual = normalize(config.getString("invidious_instance", ""));
-        if (!manual.isEmpty()) own.add(manual);
-        own.add(LocalInvidious.INSTANCE);
-        return own;
+        List<String> all = new ArrayList<String>();
+        String own = ownInstance(config);
+        if (!own.isEmpty()) all.add(own);
+        if (!thirdParty(config)) {
+            // The current system: the self-hosted server if any, then the proxy's own lookups.
+            all.add(LocalInvidious.INSTANCE);
+            return all;
+        }
+        // Third-party mode: the listed instances in a new random order, failed ones last.
+        List<String> listed = new ArrayList<String>();
+        for (String url : fetchList(config)) {
+            String n = normalize(url);
+            if (!n.isEmpty() && !n.equals(own) && !listed.contains(n)) listed.add(n);
+        }
+        synchronized (RANDOM) {
+            java.util.Collections.shuffle(listed, RANDOM);
+        }
+        List<String> failed = new ArrayList<String>();
+        for (String instance : listed) {
+            if (coolingDown(instance)) failed.add(instance); else all.add(instance);
+        }
+        all.addAll(failed);
+        return all;
     }
 
     /** The instance list at the configured URL (key "invidious"), cached for an hour. */
@@ -142,8 +206,19 @@ final class InvidiousLookup {
      */
     /** Drops the streams kept for a video, after its links stopped working. */
     static void forget(String videoId) {
+        Object[] cached;
         synchronized (STREAMS) {
-            STREAMS.remove(videoId);
+            cached = STREAMS.remove(videoId);
+        }
+        if (cached != null) {
+            String instance = ((Streams) cached[0]).instance;
+            if (!instance.isEmpty() && !LocalInvidious.INSTANCE.equals(instance)) {
+                markInstanceFailed(instance);
+            } else if (LocalInvidious.INSTANCE.equals(instance)) {
+                synchronized (YOUTUBE_REFUSED) {
+                    YOUTUBE_REFUSED.put(videoId, System.currentTimeMillis());
+                }
+            }
         }
     }
 
@@ -162,6 +237,8 @@ final class InvidiousLookup {
 
     /** What an instance can play for one video. */
     static final class Streams {
+        /** The instance that answered. */
+        String instance = "";
         /** One file with sound (itag 22 or 18), as the old apps like it. */
         String progressive = "";
         /** The original audio track, not a dub, for muxing and for background playback. */
@@ -246,6 +323,20 @@ final class InvidiousLookup {
         // The instances are raced: the one that worked last gets a head start, then the others
         // are asked a few at a time, and the first usable answer wins. Asked one after another,
         // every dead instance on the list cost its whole timeout before the next was tried.
+        if (youtubeFirst(config) && !youtubeRefused(videoId)) {
+            try {
+                Streams own = fetchFrom(LocalInvidious.INSTANCE, videoId, config);
+                if (own != null) {
+                    own.instance = LocalInvidious.INSTANCE;
+                    synchronized (STREAMS) {
+                        STREAMS.put(videoId, new Object[]{own, System.currentTimeMillis()});
+                    }
+                    return own;
+                }
+            } catch (Exception e) {
+                android.util.Log.i(TAG, "YouTube lookup of " + videoId + " failed: " + e);
+            }
+        }
         List<String> list = instances(config);
         java.util.concurrent.ExecutorCompletionService<Object[]> race =
                 new java.util.concurrent.ExecutorCompletionService<Object[]>(LOOKUPS);
@@ -282,6 +373,8 @@ final class InvidiousLookup {
                     continue;
                 }
                 Streams streams = (Streams) result[1];
+                streams.instance = (String) result[0];
+                android.util.Log.i(TAG, "streams of " + videoId + " from " + streams.instance);
                 synchronized (STREAMS) {
                     STREAMS.put(videoId, new Object[]{streams, System.currentTimeMillis()});
                 }
@@ -293,6 +386,21 @@ final class InvidiousLookup {
             android.util.Log.i(TAG, "Streams lookup of " + videoId + " failed: " + e);
         } finally {
             for (java.util.concurrent.Future<Object[]> future : started) future.cancel(true);
+        }
+        // No public instance could play it: the proxy's own lookups are still there.
+        if (thirdParty(config)) {
+            try {
+                Streams streams = fetchFrom(LocalInvidious.INSTANCE, videoId, config);
+                if (streams != null) {
+                    streams.instance = LocalInvidious.INSTANCE;
+                    synchronized (STREAMS) {
+                        STREAMS.put(videoId, new Object[]{streams, System.currentTimeMillis()});
+                    }
+                    return streams;
+                }
+            } catch (Exception e) {
+                android.util.Log.i(TAG, "Own lookup of " + videoId + " failed: " + e);
+            }
         }
         synchronized (FAILED) {
             FAILED.put(videoId, Long.valueOf(System.currentTimeMillis()));
@@ -361,7 +469,7 @@ final class InvidiousLookup {
             answer = LocalInvidious.answer(videoId, config);
             if (answer == null) return null;
         } else {
-            // The person's own server: local=true makes it relay the streams itself.
+            // A self-hosted or public server: local=true makes it relay the streams itself.
             answer = new JSONObject(HttpClient.getUrl(
                     instance + "/api/v1/videos/" + videoId + "?local=true", userAgent,
                     CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS));
@@ -372,6 +480,10 @@ final class InvidiousLookup {
         // or "/videoplayback..."); make every link absolute so it can be opened and muxed.
         absolutize(answer.optJSONArray("formatStreams"), instance);
         absolutize(adaptive, instance);
+        if (thirdParty(config) && !LocalInvidious.INSTANCE.equals(instance)) {
+            useOwnOrigin(answer.optJSONArray("formatStreams"), instance);
+            useOwnOrigin(adaptive, instance);
+        }
         String progressive = bestFormat(answer.optJSONArray("formatStreams"));
         if (progressive != null) streams.progressive = progressive;
         streams.adaptive = adaptive;
@@ -420,6 +532,27 @@ final class InvidiousLookup {
                     format.put("url", fixed);
                 } catch (Exception ignored) {
                 }
+            }
+        }
+    }
+
+    /**
+     * Some public instances name an internal port or LAN address in their links, or an https
+     * host whose certificate old Android rejects. The address that answered serves the same
+     * path, so media links are pointed back at it. YouTube's own links are left alone.
+     */
+    private static void useOwnOrigin(JSONArray formats, String instance) {
+        if (formats == null) return;
+        for (int i = 0; i < formats.length(); i++) {
+            JSONObject format = formats.optJSONObject(i);
+            String url = format == null ? "" : format.optString("url", "");
+            int scheme = url.indexOf("://");
+            int path = scheme < 0 ? -1 : url.indexOf('/', scheme + 3);
+            if (path < 0 || url.substring(scheme + 3, path).endsWith(".googlevideo.com")) continue;
+            try {
+                format.put("url", instance + url.substring(path));
+            } catch (org.json.JSONException ignored) {
+                // The link stays as the instance wrote it.
             }
         }
     }

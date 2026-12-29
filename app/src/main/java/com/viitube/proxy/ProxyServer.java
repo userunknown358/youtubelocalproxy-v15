@@ -86,6 +86,7 @@ public class ProxyServer extends NanoHTTPD {
         // --- priorytet: appka musi z tym wystartować ---
         // Google Play Music (the old skyjam API and its audio stream), backed by YouTube Music.
         register("/sj/**", new GpmEndpoint());
+        register("/hls/**", new HlsEndpoint());
         register("/music/**", new GpmEndpoint());
         register("/art/**", new GpmEndpoint());
         register("/youtube/accounts/registerDevice", new RegisterDeviceEndpoint());
