@@ -405,7 +405,7 @@ public class SettingsActivity extends Activity {
     private void countries(LinearLayout screen) {
         CountryFilter.init(this);
         hiddenCountries = new EditText(this);
-        hiddenCountries.setHint("Russia, CN, India");
+        hiddenCountries.setHint("Enter country here");
         hiddenCountries.setText(config.getString(CountryFilter.KEY_LIST, ""));
         option(screen, "Countries to hide", hiddenCountries,
                 "Channels whose About page names one of these countries are left out of Home, "
