@@ -138,6 +138,25 @@ public class ChannelEndpoint implements Endpoint {
      * preferred over the Videos tab, which leaves Shorts out.
      */
     static Uploads loadUploads(String channelId, int limit, Config config) throws Exception {
+        int ask = limit;
+        while (true) {
+            Uploads uploads = loadUploadsRaw(channelId, ask, config);
+            // Settings > Date filter: the newest uploads may all be after the cutoff; read further
+            // back until enough older ones are found or the channel has no more.
+            if (!DateFilter.active()) return uploads;
+            int before = uploads.videos.size();
+            boolean pastWindow = DateFilter.beyondWindow(uploads.videos);
+            dropTooNew(uploads);
+            if (uploads.videos.size() >= limit || !uploads.hasMore || before < ask || pastWindow
+                    || ask >= FILTER_SCAN_MAX) return uploads;
+            ask = Math.min(FILTER_SCAN_MAX, Math.max(ask * 3, ask + 100));
+        }
+    }
+
+    /** Most uploads read to find ones before the cutoff date. */
+    private static final int FILTER_SCAN_MAX = 1500;
+
+    private static Uploads loadUploadsRaw(String channelId, int limit, Config config) throws Exception {
         Uploads uploads = new Uploads();
         if (isChannelId(channelId)) {
             try {
@@ -163,6 +182,13 @@ public class ChannelEndpoint implements Endpoint {
         return uploads;
     }
 
+    /** Settings > Date filter: uploads after the cutoff date are left out of a channel's list. */
+    private static void dropTooNew(Uploads uploads) {
+        if (!DateFilter.active()) return;
+        DateFilter.resolveBorderline(uploads.videos, Config.peek(), 40);
+        uploads.videos.removeAll(DateFilter.tooNew(uploads.videos));
+    }
+
     /** The Videos tab's sort chips, in youtube.com's order: Latest, Popular, Oldest. */
     static final int SORT_POPULAR = 1;
     static final int SORT_OLDEST = 2;
@@ -172,6 +198,20 @@ public class ChannelEndpoint implements Endpoint {
      * chip's own continuation token fetched and paged like the tab itself.
      */
     static Uploads loadSortedUploads(String channelId, int sort, int limit, Config config)
+            throws Exception {
+        int ask = limit;
+        while (true) {
+            Uploads uploads = loadSortedUploadsRaw(channelId, sort, ask, config);
+            if (!DateFilter.active()) return uploads;
+            int before = uploads.videos.size();
+            dropTooNew(uploads);
+            if (uploads.videos.size() >= limit || !uploads.hasMore || before < ask
+                    || ask >= FILTER_SCAN_MAX) return uploads;
+            ask = Math.min(FILTER_SCAN_MAX, Math.max(ask * 3, ask + 100));
+        }
+    }
+
+    private static Uploads loadSortedUploadsRaw(String channelId, int sort, int limit, Config config)
             throws Exception {
         Uploads uploads = new Uploads();
         JSONObject tab = InnertubeEndpoint.request("browse", InnertubeEndpoint.context(config)
@@ -334,7 +374,7 @@ public class ChannelEndpoint implements Endpoint {
                 .append("<openSearch:itemsPerPage>").append(videos.size()).append("</openSearch:itemsPerPage>");
         for (InnertubeEndpoint.Video video : videos) {
             String id = XmlUtil.escape(video.id);
-            String timestamp = XmlUtil.escape(InnertubeEndpoint.toAtomDate(video.published));
+            String timestamp = XmlUtil.escape(DateFilter.shiftAtom(InnertubeEndpoint.toAtomDate(video.published)));
             String name = video.channel.isEmpty() ? author : video.channel;
             String userId = channelId.isEmpty() ? video.channelId : channelId;
             xml.append("<entry><id>tag:youtube.com,2008:video:").append(id).append("</id>")
@@ -470,6 +510,7 @@ public class ChannelEndpoint implements Endpoint {
             if (video == null || video.id.isEmpty()) continue;
             if (video.channel.isEmpty()) video.channel = info.name;
             if (video.channelId.isEmpty()) video.channelId = info.id;
+            if (DateFilter.videoTooNew(video)) continue;
             result.videos.add(video);
         }
         return result;
@@ -480,11 +521,16 @@ public class ChannelEndpoint implements Endpoint {
         synchronized (CHANNEL_INFO) {
             Object[] cached = CHANNEL_INFO.get(channelId);
             if (cached != null && System.currentTimeMillis() - (Long) cached[1] < 60L * 60 * 1000) {
+                DateFilter.rememberJoined(channelId, ((ChannelInfo) cached[0]).joined);
+                CountryFilter.remember(channelId, ((ChannelInfo) cached[0]).country);
                 return (ChannelInfo) cached[0];
             }
         }
         ChannelInfo info = readChannelInfo(fetchBrowse(channelId, "channel", config), channelId);
         loadAbout(info, config);
+        // Settings > Date filter: the creation date ("Joined ...") is kept for the filter.
+        DateFilter.rememberJoined(channelId, info.joined);
+        CountryFilter.remember(channelId, info.country);
         synchronized (CHANNEL_INFO) {
             CHANNEL_INFO.put(channelId, new Object[]{info, System.currentTimeMillis()});
         }
@@ -855,6 +901,14 @@ public class ChannelEndpoint implements Endpoint {
     private static final java.util.Map<String, Long> COMMUNITY_AGE =
             new java.util.HashMap<String, Long>();
 
+    /** Forgets the community posts read so far (the date filter changed). */
+    static void dropCommunity() {
+        synchronized (COMMUNITY) {
+            COMMUNITY.clear();
+            COMMUNITY_AGE.clear();
+        }
+    }
+
     static List<Post> loadCommunity(String channelId, int limit, Config config) throws Exception {
         return communityPage(channelId, limit, config).posts;
     }
@@ -889,14 +943,17 @@ public class ChannelEndpoint implements Endpoint {
                 List<JSONObject> threads = new ArrayList<JSONObject>();
                 collectRenderers(page, new String[]{"backstagePostRenderer"}, threads,
                         limit + POSTS_PER_PAGE);
+                int dropped = 0;
                 for (JSONObject renderer : threads) {
                     Post post = parsePost(renderer);
                     if (post.text.isEmpty() && post.image.isEmpty()) continue;
                     if (containsPost(loaded.posts, post.id)) continue;
+                    // Settings > Date filter: posts after the cutoff date are hidden.
+                    if (DateFilter.labelTooNew(post.published)) { dropped++; continue; }
                     loaded.posts.add(post);
                 }
                 loaded.continuation = findUploadContinuation(page);
-                if (loaded.posts.size() == before) {
+                if (loaded.posts.size() == before && dropped == 0) {
                     loaded.continuation = "";
                     break;
                 }

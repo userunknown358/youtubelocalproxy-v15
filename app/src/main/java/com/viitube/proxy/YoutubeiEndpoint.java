@@ -1208,6 +1208,10 @@ public class YoutubeiEndpoint implements Endpoint {
             return blockedChannel();
         }
         if (id.startsWith("UC") && BlockList.channelBlocked(id, "")) return blockedChannel();
+        // Settings > Date filter: a channel created after the cutoff date is not shown.
+        if (id.startsWith("UC") && DateFilter.channelTooNew(id, config)) return blockedChannel();
+        // Settings > Hidden countries: a channel from a listed country is not shown.
+        if (id.startsWith("UC") && CountryFilter.channelHidden(id, config)) return blockedChannel();
 
         // A tapped Home chip: its own videos, with the chip bar kept and that chip selected.
         YoutubeiResponses.ACTIVE_CHIP.set("");
@@ -1283,6 +1287,17 @@ public class YoutubeiEndpoint implements Endpoint {
                 for (String known : TRENDING_CATEGORIES) if (known.equals(chosen)) category = chosen;
             }
             boolean feedCards = AppVersion.current().hasWideVideoCards();
+            if (explore && feedCards && AppVersion.current().atLeast(15, 33) && !params.startsWith(CATEGORY_PARAMS)) {
+                // v116: the Explore tab itself: the category tiles, then the Trending videos.
+                String homeKey = "exploretiles_" + gl + "_v1";
+                byte[] homeCached = cached(context, homeKey, POPULAR_MAX_AGE_MS);
+                if (homeCached != null) return protobuf(homeCached);
+                List<InnertubeEndpoint.Video> trending = popular(gl, "", 30, config);
+                byte[] page = YoutubeiResponses.explorePage(CATEGORY_PARAMS, trending, now,
+                        feedAvatars(trending, config));
+                if (!trending.isEmpty()) store(context, homeKey, page);
+                return protobuf(page);
+            }
             String key = (music ? "music_" : explore ? "explore_" : "trending_") + gl
                     + (category.isEmpty() || music ? "" : "_" + category)
                     + (feedCards ? "_v12" : "");
@@ -1440,9 +1455,9 @@ public class YoutubeiEndpoint implements Endpoint {
         if (id.startsWith("FEhistory")) {
             // The Library's History row: everything the account watched, newest first.
             List<InnertubeEndpoint.Video> watched = InnertubeEndpoint.watchHistory(40, config);
-            boolean feedCards = AppVersion.current().hasWideVideoCards();
-            return protobuf(YoutubeiResponses.historyList(watched, now, feedCards,
-                    feedCards ? feedAvatars(watched, config) : NO_AVATARS));
+            // Compact rows (small thumbnail left; title, channel, "age - views", 3-dot menu), not the
+            // wide feed cards: that is how the History list looks in the target screenshot (89364).
+            return protobuf(YoutubeiResponses.historyList(watched, now, false, NO_AVATARS));
         }
         if (id.startsWith("FEmy_videos")) {
             String myChannel = ownChannel(config);
@@ -1733,7 +1748,7 @@ public class YoutubeiEndpoint implements Endpoint {
     private static final String CATEGORY_PARAMS = "vtpcat:";
 
     /** The categories over the Trending tab, as the 2018 apps had them (query words). */
-    private static final String[] TRENDING_CATEGORIES = {"Music", "Gaming", "News", "Movies"};
+    private static final String[] TRENDING_CATEGORIES = {"Music", "Gaming", "News", "Movies", "Fashion"};
 
     /**
      * The Trending categories' bar, with the pictures the proxy draws (IconEndpoint); each entry
@@ -3317,20 +3332,42 @@ public class YoutubeiEndpoint implements Endpoint {
      */
     private static List<InnertubeEndpoint.Video> recentVideos(Config config) {
         int size = YoutubeiResponses.RECENT_SHELF_SIZE;
-        List<InnertubeEndpoint.Video> recent = InnertubeEndpoint.watchHistory(size, config);
-        if (!recent.isEmpty() || !YouTubeAuth.signedIn()) return recent;
-        try {
-            for (InnertubeEndpoint.Video video
-                    : PlaylistEndpoint.fetchPlaylist("WL", size * 2, config).videos) {
-                // Removed and private entries have no channel; there is nothing to play.
-                if (!InnertubeEndpoint.isValidVideoId(video.id) || video.title.trim().isEmpty()
-                        || video.channel.trim().isEmpty()) continue;
-                recent.add(video);
-                if (recent.size() >= size) break;
-            }
-        } catch (Exception e) {
-            android.util.Log.w(TAG, "Recent: Watch later failed: " + e);
+        StringBuilder report = new StringBuilder();
+        report.append("app version: ").append(AppVersion.current()).append('\n');
+        List<InnertubeEndpoint.Video> raw = InnertubeEndpoint.watchHistory(size * 3, config);
+        report.append("history entries: ").append(raw.size()).append(" (signed in: ")
+                .append(YouTubeAuth.signedIn()).append(")\n");
+        List<InnertubeEndpoint.Video> recent = new java.util.ArrayList<InnertubeEndpoint.Video>();
+        for (InnertubeEndpoint.Video video : raw) {
+            // The same test as the Watch later list: removed, private and Shorts entries have no
+            // channel and nothing the shelf can draw.
+            boolean ok = InnertubeEndpoint.isValidVideoId(video.id) && !video.title.trim().isEmpty()
+                    && !video.channel.trim().isEmpty();
+            report.append(ok ? "  ok   " : "  skip ").append(video.id).append(" | ").append(video.title)
+                    .append(" | channel=").append(video.channel).append(" | duration=").append(video.duration)
+                    .append(" | watched=").append(video.percentWatched).append("%\n");
+            if (ok && recent.size() < size) recent.add(video);
         }
+        if (recent.isEmpty() && YouTubeAuth.signedIn()) {
+            report.append("no usable history entry: Watch later is listed instead\n");
+            try {
+                for (InnertubeEndpoint.Video video
+                        : PlaylistEndpoint.fetchPlaylist("WL", size * 2, config).videos) {
+                    if (!InnertubeEndpoint.isValidVideoId(video.id) || video.title.trim().isEmpty()
+                            || video.channel.trim().isEmpty()) continue;
+                    recent.add(video);
+                    if (recent.size() >= size) break;
+                }
+            } catch (Exception e) {
+                android.util.Log.w(TAG, "Recent: Watch later failed: " + e);
+                report.append("Watch later failed: ").append(e).append('\n');
+            }
+        }
+        report.append("shelf videos: ").append(recent.size()).append('\n');
+        RECENT_REPORT = report.toString();
         return recent;
     }
+
+    /** What the last Library answer put in the Recent shelf (GET /proxy/recent). */
+    static volatile String RECENT_REPORT = "Open the Library page first.\n";
 }

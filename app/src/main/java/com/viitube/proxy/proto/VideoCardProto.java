@@ -23,6 +23,8 @@ public final class VideoCardProto extends ProtoMessage {
     private VideoListProto.TextRuns mAuthor;
     private VideoListProto.TextRuns mDetails;
     private VideoListProto.NavigationData mNavigation;
+    /** Any other endpoint message (a browse endpoint for the Explore tiles); wins over the watch endpoint. */
+    private ProtoMessage mEndpoint;
     private VideoListProto.TextRuns mDuration;
     private int mPercentWatched;
     /** The resume-playback overlay {percent = 1}: 17.03.38 Lakoo.f, drawn by Lizn.t. */
@@ -33,6 +35,7 @@ public final class VideoCardProto extends ProtoMessage {
     public VideoCardProto setAuthor(VideoListProto.TextRuns value) { mAuthor = value; return this; }
     public VideoCardProto setDetails(VideoListProto.TextRuns value) { mDetails = value; return this; }
     public VideoCardProto setNavigation(VideoListProto.NavigationData value) { mNavigation = value; return this; }
+    public VideoCardProto setEndpoint(ProtoMessage value) { mEndpoint = value; return this; }
     /** The text of the duration badge on the thumbnail (\"3:52\"). */
     public VideoCardProto setDuration(VideoListProto.TextRuns value) { mDuration = value; return this; }
 
@@ -45,7 +48,8 @@ public final class VideoCardProto extends ProtoMessage {
         if (mTitle != null) writer.writeMessage(3, mTitle);
         if (mAuthor != null) writer.writeMessage(4, mAuthor);
         if (mDetails != null) writer.writeMessage(5, mDetails);
-        if (mNavigation != null) writer.writeMessage(7, mNavigation);
+        if (mEndpoint != null) writer.writeMessage(7, mEndpoint);
+        else if (mNavigation != null) writer.writeMessage(7, mNavigation);
         if (mDuration != null) {
             ProtoWriter status = new ProtoWriter();
             // Field 1 is the badge's text. A non-zero field 2 draws LIVE instead, and the text

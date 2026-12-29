@@ -69,6 +69,8 @@ public class IconEndpoint implements Endpoint {
                 else if (name.contains("child")) key = "kids";
                 else key = name.substring(0, name.length() - 4);
                 png = libraryIcon(key, dark);
+            } else if (name.startsWith("explore_") && name.endsWith(".png")) {
+                png = exploreTile(name.substring("explore_".length(), name.length() - 4));
             } else if (name.startsWith("category_") && name.endsWith(".png")) {
                 png = category(name.substring("category_".length(), name.length() - 4), dark);
             } else {
@@ -147,6 +149,87 @@ public class IconEndpoint implements Endpoint {
      * The Trending tab's category pictures of the 2018 apps: a dark grey circle with a white
      * sign - a note for music, a game pad, a newspaper, a film strip. Drawn once each.
      */
+    /** Colours of the Explore tiles (left, right), read off the 2020 app's tiles in the dark theme. */
+    private static int[] exploreColors(String key) {
+        if (key.equals("Trending")) return new int[] {0xFFB02E3B, 0xFF8A2A33};
+        if (key.equals("Music")) return new int[] {0xFF1E9A8E, 0xFF176F68};
+        if (key.equals("Gaming")) return new int[] {0xFFB5655A, 0xFF8C4F46};
+        if (key.equals("News")) return new int[] {0xFF14589C, 0xFF0F4274};
+        if (key.equals("Movies")) return new int[] {0xFFB89A1E, 0xFF8C7617};
+        return new int[] {0xFF565873, 0xFF42445A};
+    }
+
+    private static String exploreLabel(String key) {
+        if (key.equals("Movies")) return YoutubeiResponses.tr("Movies & Shows");
+        if (key.equals("Fashion")) return YoutubeiResponses.tr("Fashion & Beauty");
+        return YoutubeiResponses.tr(key);
+    }
+
+    /**
+     * One Explore tile, 480x270 (16:9, the shape the app gives a card's picture): rounded, in the
+     * category's colour, with the app's own white icon (assets/explore_ic_*.png, taken from the
+     * client's drawables; Fashion's hanger is drawn) over the name.
+     */
+    private static byte[] exploreTile(String key) {
+        String cacheKey = "explore_tile_" + key;
+        byte[] known = CATEGORIES.get(cacheKey);
+        if (known != null) return known;
+        int w = 480, h = 270;
+        Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        int[] colors = exploreColors(key);
+        paint.setShader(new android.graphics.LinearGradient(0, 0, w, 0, colors[0], colors[1],
+                android.graphics.Shader.TileMode.CLAMP));
+        canvas.drawRoundRect(new RectF(0, 0, w, h), 24f, 24f, paint);
+        paint.setShader(null);
+        paint.setColor(0xFFFFFFFF);
+        float iconSize = 112f;
+        float iconX = 36f, iconY = 34f;
+        if (key.equals("Fashion")) {
+            Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+            stroke.setColor(0xFFFFFFFF);
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeWidth(8f);
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setStrokeJoin(Paint.Join.ROUND);
+            float u = iconSize / 96f;
+            Path hanger = new Path();
+            hanger.moveTo(iconX + 48 * u, iconY + 50 * u);
+            hanger.lineTo(iconX + 48 * u, iconY + 40 * u);
+            hanger.quadTo(iconX + 48 * u, iconY + 28 * u, iconX + 58 * u, iconY + 28 * u);
+            hanger.quadTo(iconX + 68 * u, iconY + 28 * u, iconX + 68 * u, iconY + 20 * u);
+            hanger.moveTo(iconX + 48 * u, iconY + 50 * u);
+            hanger.lineTo(iconX + 10 * u, iconY + 76 * u);
+            hanger.lineTo(iconX + 86 * u, iconY + 76 * u);
+            hanger.close();
+            canvas.drawPath(hanger, stroke);
+        } else {
+            byte[] raw = YoutubeiResponses.asset("explore_ic_" + key.toLowerCase(java.util.Locale.US) + ".png");
+            if (raw != null) {
+                Bitmap icon = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.length);
+                if (icon != null) {
+                    canvas.drawBitmap(icon, null,
+                            new RectF(iconX, iconY, iconX + iconSize, iconY + iconSize), paint);
+                }
+            }
+        }
+        String label = exploreLabel(key);
+        paint.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        float size = 46f;
+        paint.setTextSize(size);
+        while (paint.measureText(label) > w - 72f && size > 24f) {
+            size -= 2f;
+            paint.setTextSize(size);
+        }
+        canvas.drawText(label, 36f, h - 36f, paint);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+        byte[] png = out.toByteArray();
+        CATEGORIES.put(cacheKey, png);
+        return png;
+    }
+
     private static byte[] category(String name, boolean dark) {
         String key = "category_" + name + "_" + dark;
         byte[] known = CATEGORIES.get(key);

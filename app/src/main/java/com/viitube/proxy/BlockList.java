@@ -45,6 +45,11 @@ final class BlockList {
         return changedAt;
     }
 
+    /** Makes cached answers stale (a setting that changes what feeds show was changed). */
+    static void touch() {
+        changedAt = System.currentTimeMillis();
+    }
+
     static synchronized void blockVideo(String videoId, String title) {
         if (videoId.length() == 0) return;
         put("v|" + videoId, title.length() == 0 ? videoId : title);
@@ -119,7 +124,11 @@ final class BlockList {
     }
 
     static synchronized List<InnertubeEndpoint.Video> filter(List<InnertubeEndpoint.Video> videos) {
-        if (videos == null || ENTRIES.isEmpty()) return videos;
+        boolean dates = DateFilter.active();
+        boolean countries = CountryFilter.active();
+        if (videos == null || (ENTRIES.isEmpty() && !dates && !countries)) return videos;
+        if (countries) CountryFilter.resolveVideos(videos, Config.peek(), 40);
+        if (dates) DateFilter.resolveBorderline(videos, Config.peek(), 40);
         List<InnertubeEndpoint.Video> out = new ArrayList<InnertubeEndpoint.Video>(videos.size());
         for (InnertubeEndpoint.Video video : videos) {
             if (own(video.channelId)) {
@@ -127,6 +136,10 @@ final class BlockList {
                 continue;
             }
             if (ENTRIES.containsKey("v|" + video.id) || channelBlocked(video.channelId, video.channel)) continue;
+            // Settings > Date filter: uploaded after the cutoff, or by a channel created after it.
+            if (dates && DateFilter.videoTooNew(video)) continue;
+            // Settings > Hidden countries.
+            if (countries && CountryFilter.videoHidden(video)) continue;
             out.add(video);
         }
         return out;

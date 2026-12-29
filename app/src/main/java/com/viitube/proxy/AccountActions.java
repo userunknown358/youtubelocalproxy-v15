@@ -51,7 +51,7 @@ final class AccountActions {
     static void refreshSubscriptions(Config config) {
         if (!YouTubeAuth.signedIn()) return;
         if (System.currentTimeMillis() - subscriptionsLoadedAt < SUBSCRIPTIONS_TTL) return;
-        InnertubeEndpoint.subscribedChannels(config);
+        InnertubeEndpoint.subscribedChannelsAll(config);
     }
 
     /** Called with the channels youtube.com's guide listed. */

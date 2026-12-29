@@ -39,6 +39,8 @@ public class SettingsActivity extends Activity {
     private static final String BLOCKED = "blocked";
     private static final String LAYOUT = "layout";
     private static final String MODMENU = "modmenu";
+    private static final String DATEFILTER = "datefilter";
+    private static final String COUNTRIES = "countries";
 
     /** Ids of the playback formats, as the radio buttons use them. */
     private static final int MODE_360P = 101;
@@ -238,6 +240,10 @@ public class SettingsActivity extends Activity {
     private CheckBox commentsFollowTheme;
     private CheckBox creatorHeart;
     private CheckBox subsShelf;
+    private CheckBox dateFilterOn;
+    private EditText dateFilterDate;
+    private EditText dateFilterMonths;
+    private EditText hiddenCountries;
     private EditText ownButtonStyle;
     private EditText styleFinder;
 
@@ -279,6 +285,14 @@ public class SettingsActivity extends Activity {
         } else if (BLOCKED.equals(category)) {
             setTitle("Blocked");
             blocked(screen);
+        } else if (COUNTRIES.equals(category)) {
+            setTitle("Hidden countries");
+            countries(screen);
+            saveButton(screen);
+        } else if (DATEFILTER.equals(category)) {
+            setTitle("Date filter");
+            dateFilter(screen);
+            saveButton(screen);
         } else {
             setTitle("Storage");
             storage(screen);
@@ -317,6 +331,10 @@ public class SettingsActivity extends Activity {
                 "Protobuf dump of what the YouTube apps send.");
         row(screen, BLOCKED, "Blocked", android.R.drawable.ic_menu_close_clear_cancel,
                 "Videos and channels you chose not to see.");
+        row(screen, COUNTRIES, "Hidden countries", android.R.drawable.ic_menu_mapmode,
+                "Hide channels from chosen countries.");
+        row(screen, DATEFILTER, "Date filter", android.R.drawable.ic_menu_my_calendar,
+                "Hide videos, channels and comments made after a date.");
         row(screen, STORAGE, "Storage", android.R.drawable.ic_menu_delete,
                 "What the proxy keeps on this phone.");
     }
@@ -382,6 +400,79 @@ public class SettingsActivity extends Activity {
             BlockList.remove(key);
             view.setVisibility(View.GONE);
         }
+    }
+
+    private void countries(LinearLayout screen) {
+        CountryFilter.init(this);
+        hiddenCountries = new EditText(this);
+        hiddenCountries.setHint("Russia, CN, India");
+        hiddenCountries.setText(config.getString(CountryFilter.KEY_LIST, ""));
+        option(screen, "Countries to hide", hiddenCountries,
+                "Channels whose About page names one of these countries are left out of Home, "
+                        + "Search, Related, Subscriptions and comments, and their channel pages do "
+                        + "not open. Type names or two-letter codes, separated by commas. A channel "
+                        + "that names no country is never hidden, and your own channel is exempt. "
+                        + "Each channel's country is looked up once and remembered ("
+                        + CountryFilter.knownChannels() + " so far); lists look up to 40 new "
+                        + "channels at a time, so the first load can be slower. Comments use only "
+                        + "countries already known.");
+        Button forget = new Button(this);
+        forget.setText("Forget learned channel countries");
+        forget.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                CountryFilter.forgetChannels();
+                CountryFilter.changed();
+                Toast.makeText(SettingsActivity.this, "Forgotten", Toast.LENGTH_SHORT).show();
+            }
+        });
+        screen.addView(forget);
+    }
+
+    private void dateFilter(LinearLayout screen) {
+        DateFilter.init(this);
+        dateFilterOn = new CheckBox(this);
+        dateFilterOn.setText("Hide everything made after the date");
+        dateFilterOn.setChecked(config.getBool(DateFilter.KEY_ON, false));
+        option(screen, null, dateFilterOn,
+                "Videos uploaded after the date, channels created after it and comments written "
+                        + "after it are left out of Home, Search, Related, channel pages and "
+                        + "comments. The date itself is still shown. Your own channel is never "
+                        + "filtered.");
+
+        dateFilterDate = new EditText(this);
+        dateFilterDate.setSingleLine(true);
+        dateFilterDate.setHint("2019-06-30");
+        dateFilterDate.setText(config.getString(DateFilter.KEY_DATE, ""));
+        option(screen, "Cutoff date (year-month-day, 2006-01-01 or later)", dateFilterDate,
+                "A date before 2006-01-01 makes every page, your own channel's too, answer error 400. "
+                        + "Pull to refresh in YouTube after saving. YouTube often gives only \"3 years ago\" "
+                        + "instead of a date: such a label is counted as exactly 3 x 365 days, so an "
+                        + "item close to the date may be hidden by mistake. Items with no readable "
+                        + "time are kept. A channel's creation date is read from its About page; "
+                        + "feeds use the ones already seen (" + DateFilter.knownChannels()
+                        + " so far), search results and channel pages look it up.");
+
+        dateFilterMonths = new EditText(this);
+        dateFilterMonths.setSingleLine(true);
+        dateFilterMonths.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        dateFilterMonths.setText(String.valueOf(config.getInt(DateFilter.KEY_MONTHS, DateFilter.DEFAULT_MONTHS)));
+        option(screen, "Months shown before the date", dateFilterMonths,
+                "0 (the default) shows everything up to the date, comments included. A number "
+                        + "such as 6 shows only that many months before the date, nothing older. Subscriptions show the newest uploads of your subscribed "
+                        + "channels inside that window.");
+
+        Button forget = new Button(this);
+        forget.setText("Forget learned channel dates");
+        forget.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                DateFilter.forgetChannels();
+                DateFilter.changed();
+                Toast.makeText(SettingsActivity.this, "Forgotten", Toast.LENGTH_SHORT).show();
+            }
+        });
+        screen.addView(forget);
     }
 
     private void saveButton(LinearLayout screen) {
@@ -930,6 +1021,41 @@ public class SettingsActivity extends Activity {
             config.setBool("comments_creator_heart", creatorHeart.isChecked());
             config.setInt("own_button_style", parseInt(ownButtonStyle.getText().toString(), 20, 0, 38));
             config.setInt("style_finder_page", parseInt(styleFinder.getText().toString(), 0, 0, 3));
+        }
+        if (COUNTRIES.equals(category)) {
+            String list = hiddenCountries.getText().toString().trim();
+            String old = config.getString(CountryFilter.KEY_LIST, "");
+            config.setString(CountryFilter.KEY_LIST, list);
+            if (!old.equals(list)) CountryFilter.changed();
+        }
+        if (DATEFILTER.equals(category)) {
+            String before = config.getString(DateFilter.KEY_DATE, "") + "|" + config.getBool(DateFilter.KEY_ON, false)
+                    + "|" + config.getInt(DateFilter.KEY_MONTHS, DateFilter.DEFAULT_MONTHS);
+            int months = DateFilter.DEFAULT_MONTHS;
+            try {
+                String typedMonths = dateFilterMonths.getText().toString().trim();
+                if (!typedMonths.isEmpty()) months = Math.max(0, Math.min(600, Integer.parseInt(typedMonths)));
+            } catch (NumberFormatException e) {
+                months = DateFilter.DEFAULT_MONTHS;
+            }
+            config.setInt(DateFilter.KEY_MONTHS, months);
+            String typed = dateFilterDate.getText().toString().trim();
+            String day = DateFilter.normalizeDay(typed);
+            boolean on = dateFilterOn.isChecked();
+            if (day == null && !typed.isEmpty()) {
+                Toast.makeText(this, "Date not understood: use year-month-day, like 2019-06-30",
+                        Toast.LENGTH_LONG).show();
+                on = false;
+            }
+            if (day == null) on = false;
+            if (day != null && on && DateFilter.parseDay(day) < DateFilter.MINIMUM_MS) {
+                Toast.makeText(this, "The earliest date is 2006-01-01: with an earlier one every page "
+                        + "answers error 400", Toast.LENGTH_LONG).show();
+            }
+            config.setString(DateFilter.KEY_DATE, day == null ? "" : day);
+            config.setBool(DateFilter.KEY_ON, on);
+            String after = config.getString(DateFilter.KEY_DATE, "") + "|" + on + "|" + months;
+            if (!before.equals(after)) DateFilter.changed();
         }
         if (PLAYBACK.equals(category)) {
             config.setBool("po_token", poToken.isChecked());

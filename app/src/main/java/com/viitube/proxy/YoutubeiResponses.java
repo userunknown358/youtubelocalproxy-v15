@@ -369,8 +369,8 @@ final class YoutubeiResponses {
 
         ProtoWriter header = new ProtoWriter();
         header.writeBytes(1, reelText(video.title));
-        String date = video.published.isEmpty() ? page.dateText
-                : relativeTime(video.published, System.currentTimeMillis());
+        String date = video.published.isEmpty() ? relativeOr(page.dateText, System.currentTimeMillis())
+                : ageOf(video, System.currentTimeMillis());
         header.writeBytes(2, reelText(date));
         header.writeBytes(4, reelText(video.channel));
         header.writeBytes(5, thumbnail.toByteArray());
@@ -509,15 +509,61 @@ final class YoutubeiResponses {
         return runs.toByteArray();
     }
 
+    /** Date filter: the signed-in account's own videos read "6 months ago" (as of the cutoff). */
+    static String ageOf(InnertubeEndpoint.Video video, long now) {
+        if (DateFilter.ownShift(video.channelId)) return ago(DateFilter.OWN_MONTHS, "month");
+        return relativeTime(video.published, now);
+    }
+
+    static String publishedOnOf(InnertubeEndpoint.Video video, String dateText) {
+        if (DateFilter.ownShift(video.channelId)) return "Published on " + DateFilter.describe(new java.util.Date(DateFilter.ownTime()));
+        String shown = publishedOn(video.published, dateText);
+        // A relative date text from the watch page ("3 years ago") is counted from the cutoff too.
+        return shown.startsWith("Published on ") ? shown : relativeOr(shown, System.currentTimeMillis());
+    }
+
+    /** The watch page's own date text ("3 years ago", "Mar 5, 2015"), counted from the cutoff when the filter is on. */
+    static String relativeOr(String dateText, long now) {
+        if (dateText == null || dateText.isEmpty() || !DateFilter.active()) return dateText;
+        String shifted = relativeTime(dateText, now);
+        return shifted.isEmpty() ? dateText : shifted;
+    }
+
+    static String commentAge(InnertubeEndpoint.Comment comment, long now) {
+        if (DateFilter.ownShift(comment.authorId)) return ago(DateFilter.OWN_MONTHS, "month");
+        return relativeTime(comment.published, now);
+    }
+
+    /** A post's age label; with the date filter on, counted from the cutoff day (keeps "(edited)"). */
+    static String postAge(String label) {
+        if (label == null || label.isEmpty() || !DateFilter.active()) return label;
+        String shifted = relativeTime(label, System.currentTimeMillis());
+        if (shifted.isEmpty() || shifted.equals(label.trim())) return label;
+        return label.contains("(edited)") ? shifted + " (edited)" : shifted;
+    }
+
     /** "3 days ago" for feed items; YouTube's relative labels are passed through. */
     static String relativeTime(String published, long now) {
         if (published == null || published.trim().isEmpty()) return "";
         String text = published.trim();
-        // Related videos use compact labels ("1d ago", "2mo ago"); the apps showed "1 day ago".
-        boolean compact = COMPACT_AGE.matcher(text).matches();
-        if (!compact && !text.matches("\\d{4}-\\d{2}-\\d{2}.*")) return text;
-        long time = parseAtomDate(InnertubeEndpoint.toAtomDate(text));
-        if (time <= 0) return "";
+        long time = 0;
+        // Settings > Date filter: ages are counted from the cutoff day, as they were then
+        // ("10 years ago" with a cutoff 3 years back reads "7 years ago").
+        long cutoff = DateFilter.cutoff();
+        if (cutoff > 0) {
+            long labelled = DateFilter.parse(text, System.currentTimeMillis());
+            if (labelled > 0 && labelled <= cutoff) {
+                time = labelled;
+                now = cutoff;
+            }
+        }
+        if (time == 0) {
+            // Related videos use compact labels ("1d ago", "2mo ago"); the apps showed "1 day ago".
+            boolean compact = COMPACT_AGE.matcher(text).matches();
+            if (!compact && !text.matches("\\d{4}-\\d{2}-\\d{2}.*")) return text;
+            time = parseAtomDate(InnertubeEndpoint.toAtomDate(text));
+            if (time <= 0) return "";
+        }
         long minutes = Math.max(0, (now - time) / 60_000L);
         if (minutes < 60) return ago(Math.max(1, minutes), "minute");
         long hours = minutes / 60;
@@ -651,7 +697,7 @@ final class YoutubeiResponses {
                 .setVideoId(video.id)
                 .setThumblist(browseThumbnails(hqThumbnail(video.id), 480, 360))
                 .setTitleData(browseRuns(video.title))
-                .setPublishedTimeText(browseRuns(relativeTime(video.published, now)))
+                .setPublishedTimeText(browseRuns(ageOf(video, now)))
                 .setViewCountText(browseRuns(fullCount(views, "view", "views")))
                 .setLengthText(browseRuns(lengthText(video.duration)))
                 .setShortViewCounts(browseRuns(shortCount(views, "views")))
@@ -925,7 +971,7 @@ final class YoutubeiResponses {
             if (byline.length() > 0) byline.append(separator);
             byline.append(shortCount(views, "views"));
         }
-        String age = relativeTime(video.published, now);
+        String age = ageOf(video, now);
         if (!age.isEmpty()) {
             if (byline.length() > 0) byline.append(separator);
             byline.append(age);
@@ -1643,9 +1689,16 @@ final class YoutubeiResponses {
         // Compact cards are drawn as a vertical list; the carousel needs the vertical card.
         boolean verticalCards = AppVersion.current().atLeast(13, 0);
         for (InnertubeEndpoint.Video video : recent) {
+            // Entries without a channel (Shorts, removed videos) are skipped, as for the Watch later list.
+            if (video.channel == null || video.channel.trim().isEmpty()) continue;
             if (shown++ >= RECENT_SHELF_SIZE) break;
             // Vertical cards draw watch progress themselves; only the old compact cards need it
             // painted into the picture.
+            // Watched videos get the progress bar painted into the picture (WatchedThumbEndpoint) on
+            // every client. The card's own resume-playback overlay is no longer sent: the shelf drew
+            // with Watch later videos (progress 0) but vanished with a real history (progress > 0).
+            // v114: exactly the card the Watch later fallback draws (plain thumbnail, no progress), to
+            // rule out everything but the data. The painted progress bar is only kept for the old compact cards.
             String thumb = !verticalCards && video.percentWatched > 0
                     ? PROXY_BASE + "thumb/" + video.id + "_" + video.percentWatched + ".jpg"
                     : hqThumbnail(video.id);
@@ -1662,7 +1715,6 @@ final class YoutubeiResponses {
                 if (length != null && !length.isEmpty()) {
                     card.setDuration(browseRuns(length));
                 }
-                card.setPercentWatched(video.percentWatched);
                 cards.addContent(new VideoListProto.ShelfRenderer.Contents.ShelfContents.ShelfContentsContents()
                         .addVideoCard(card));
                 continue;
@@ -1865,45 +1917,68 @@ final class YoutubeiResponses {
         return linkPage("FElibrary", "Library", links);
     }
 
-    /** Explore rows: {label, picture name, category param}. "Trending" opens the whole chart. */
+    /** Explore tiles: {label, picture key (IconEndpoint explore_KEY.png), category param}. */
     private static final String[][] EXPLORE_TILES = {
-            {"Trending", "explore_Trending.png", "Trending"},
-            {"Music", "explore_Music.png", "Music"},
-            {"Gaming", "explore_Gaming.png", "Gaming"},
-            {"News", "explore_News.png", "News"},
-            {"Movies & shows", "explore_Movies.png", "Movies"},
-            {"Fashion & beauty", "explore_Fashion.png", "Fashion & beauty"},
-            {"Learning", "explore_Learning.png", "Learning"}};
+            {"Trending", "Trending", "Trending"},
+            {"Music", "Music", "Music"},
+            {"Gaming", "Gaming", "Gaming"},
+            {"News", "News", "News"},
+            {"Movies & Shows", "Movies", "Movies"},
+            {"Fashion & Beauty", "Fashion", "Fashion"}};
 
-    /**
-     * FEexplore for 15.33+, an approximation of the 2019/2020 Explore page: the category links
-     * (colour tile picture + name, the client has no two-column tile renderer) above a
-     * "Trending videos" feed. Each link browses FEexplore with the category param, which is
-     * answered with the plain category list.
-     */
-    static byte[] explorePage(String categoryParamPrefix, List<InnertubeEndpoint.Video> videos,
-                              long now, java.util.Map<String, String> avatars) {
-        VideoListProto.ItemSectionRenderer links = new VideoListProto.ItemSectionRenderer();
-        for (String[] tile : EXPLORE_TILES) {
-            links.addIcsContent(pictureRow(tr(tile[0]), tile[1],
-                    browseNavigation("FEexplore", categoryParamPrefix + tile[2], null), null));
+    /** One row of two tiles: a sideways shelf of two picture-only cards that browse a category. */
+    private static VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
+            .ContentEntry.ContentData.ContentActualData exploreTileRow(String paramsPrefix, String[] left,
+                                                                        String[] right) {
+        VideoListProto.ShelfRenderer.Contents.ShelfContents cards =
+                new VideoListProto.ShelfRenderer.Contents.ShelfContents();
+        for (String[] tile : new String[][] {left, right}) {
+            com.viitube.proxy.proto.VideoCardProto card = new com.viitube.proxy.proto.VideoCardProto()
+                    .setThumbnail(browseThumbnails(PROXY_BASE + "icon/explore_" + tile[1] + ".png", 480, 270))
+                    .setEndpoint(browseNavigation("FEexplore", paramsPrefix + tile[2], null));
+            cards.addContent(new VideoListProto.ShelfRenderer.Contents.ShelfContents.ShelfContentsContents()
+                    .addVideoCard(card));
         }
         VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
-                .ContentEntry.ContentData.ContentActualData linkRows = tabContent();
-        linkRows.addSection(links);
+                .ContentEntry.ContentData.ContentActualData part = tabContent();
+        if (AppVersion.current().atLeast(17, 1)) {
+            VideoListProto.ItemSectionRenderer section = new VideoListProto.ItemSectionRenderer();
+            section.addIcsContent(new VideoListProto.ItemSectionRenderer.IcsContents().setHorizontalList(cards));
+            part.addSection(section);
+        } else {
+            part.addShelf(new VideoListProto.ShelfRenderer()
+                    .setContent(new VideoListProto.ShelfRenderer.Contents().setHorizontalList(cards)));
+        }
+        return part;
+    }
 
+    /**
+     * FEexplore (15.33+): the category tiles two to a row (the client has no tile grid, so each row is
+     * a two-card shelf whose cards are pictures the proxy draws in IconEndpoint), then the
+     * "Trending videos" feed. A tile browses FEexplore with the category param.
+     */
+    static byte[] explorePage(String paramsPrefix, List<InnertubeEndpoint.Video> videos,
+                              long now, java.util.Map<String, String> avatars) {
+        List<VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
+                .ContentEntry.ContentData.ContentActualData> parts =
+                new java.util.ArrayList<VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer
+                        .Tabs.TabRenderer.ContentEntry.ContentData.ContentActualData>();
+        for (int i = 0; i + 1 < EXPLORE_TILES.length; i += 2) {
+            parts.add(exploreTileRow(paramsPrefix, EXPLORE_TILES[i], EXPLORE_TILES[i + 1]));
+        }
         VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
                 .ContentEntry.ContentData.ContentActualData feed = videoSections(videos, now, true, avatars);
         if (feed.getSectionCount() > 0) {
             feed.getSection(0).setHeader(new com.viitube.proxy.proto.SortMenuProto.TitleHeader(
                     tr("Trending videos")));
         }
+        parts.add(feed);
 
         VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs tab =
-                tab("FEexplore", tr("Explore"), true, 0, linkRows);
+                tab("FEexplore", tr("Explore"), true, 0, parts.get(0));
         VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer.Tabs.TabRenderer
                 .ContentEntry.ContentData data = tab.getTabRender(0).getContentsEntry(0).getContentArray(0);
-        data.addC(feed);
+        for (int i = 1; i < parts.size(); i++) data.addC(parts.get(i));
         VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer tabs =
                 new VideoListProto.Root.ResponseBody.SingleColumnBrowseResultsRenderer().addTab(tab);
         return finishBrowse(browseRoot(), tabs, textHeader(tr("Explore")));
@@ -2690,7 +2765,8 @@ final class YoutubeiResponses {
             VideoListProto.AboutRenderer about = new VideoListProto.AboutRenderer()
                     .addChannelDescription(linkedBrowseRuns(info.description));
             if (!info.country.isEmpty()) about.addJoinDate(browseRuns(info.country));
-            if (!info.joined.isEmpty()) about.setStatsLine(browseRuns(info.joined));
+            String joined = DateFilter.ownShift(info.id) ? DateFilter.ownJoined() : info.joined;
+            if (!joined.isEmpty()) about.setStatsLine(browseRuns(joined));
             StringBuilder counts = new StringBuilder(info.views);
             for (String part : new String[]{info.subscribers, info.uploads}) {
                 if (part.isEmpty()) continue;
@@ -2832,7 +2908,7 @@ final class YoutubeiResponses {
         }
         // Always the comment view's own row (like, count, dislike on the left; comment icon and
         // count on the right). Without vote tokens (signed out) the toggles have no endpoint.
-        renderer.setPublishedTime(browseRuns(post.published));
+        renderer.setPublishedTime(browseRuns(postAge(post.published)));
         if (part != POST_HEADER) {
             renderer.addRawField(10, postActionButtons(post));
             renderer.addRawField(28, formattedBytes(post.likes.isEmpty() ? "0" : post.likes));
@@ -2846,7 +2922,7 @@ final class YoutubeiResponses {
                     new VideoListProto.TextRuns.TextRun().setText(post.author + "\n").setBold(1));
             if (!post.published.isEmpty()) {
                 text.addRun(new VideoListProto.TextRuns.TextRun()
-                        .setText(part == POST_WHOLE ? post.published + "\n\n" : post.published)
+                        .setText(part == POST_WHOLE ? postAge(post.published) + "\n\n" : postAge(post.published))
                         .setColor(0xFFAAAAAA));
             }
             if (part == POST_WHOLE && post.runs.isEmpty()) {
@@ -3249,7 +3325,7 @@ final class YoutubeiResponses {
                 .setVideoId(video.id)
                 .setThumblist(searchThumbnails(hqThumbnail(video.id), 480, 360))
                 .setTitleData(searchRuns(video.title))
-                .setPublishedTimeText(searchRuns(relativeTime(video.published, now)))
+                .setPublishedTimeText(searchRuns(ageOf(video, now)))
                 .setViewCountText(searchRuns(fullCount(views, "view", "views")))
                 .setLengthText(searchRuns(lengthText(video.duration)))
                 .setShortViewCounts(searchRuns(shortCount(views, "views")))
@@ -3563,7 +3639,7 @@ final class YoutubeiResponses {
                 .setVideoId(video.id)
                 .setThumblist(nextThumbnails(hqThumbnail(video.id), 480, 360))
                 .setTitleData(nextRuns(video.title))
-                .setPublishedTimeText(nextRuns(relativeTime(video.published, now)))
+                .setPublishedTimeText(nextRuns(ageOf(video, now)))
                 .setViewCountText(nextRuns(fullCount(views, "view", "views")))
                 .setLengthText(nextRuns(lengthText(video.duration)))
                 .setShortViewCounts(nextRuns(shortCount(views, "views")))
@@ -4660,7 +4736,7 @@ final class YoutubeiResponses {
                 .setTitle(nextRuns(video.title))
                 .setViewCount(nextRuns(fullCount(views, "view", "views")))
                 .setDescription(linkedRuns(video.description))
-                .setPublishDate(nextRuns(publishedOn(video.published, page.dateText)))
+                .setPublishDate(nextRuns(publishedOnOf(video, page.dateText)))
                 .setVideoId(video.id)
                 .setShortViewCount(nextRuns(shortCount(views, "views")))
                 .setAllowRatings(1)
@@ -4705,7 +4781,7 @@ final class YoutubeiResponses {
                 for (AndroidFullNextProto.SlimMetadataButton button : slim.getButtonsList()) {
                     actionBar.addButton(button);
                 }
-                byte[] descPanel = descriptionPanel(video, publishedOn(video.published, page.dateText), likes, views,
+                byte[] descPanel = descriptionPanel(video, publishedOnOf(video, page.dateText), likes, views,
                         config == null || config.getBool("white_description", true));
                 byte[] openDesc = showPanel(DESCRIPTION_PANEL_ID, descPanel);
 
@@ -5322,7 +5398,7 @@ final class YoutubeiResponses {
         }
         // The subtitle line under the author is field 5 (field 28 is not drawn by these apps, which
         // is why the time used to be missing). Keep the time there; the counts go on the buttons.
-        String age = relativeTime(comment.published, now);
+        String age = commentAge(comment, now);
         if (!age.isEmpty() && comment.edited && AppVersion.current().atLeast(16, 1)) {
             age += isPolish() ? " (edytowano)" : " (edited)";
         }
@@ -5668,10 +5744,10 @@ final class YoutubeiResponses {
         InnertubeEndpoint.Video video = page.video;
         long views = parseCount(video.views);
         long likes = parseCount(video.likes);
-        String age = relativeTime(video.published, now);
-        if (age.isEmpty()) age = page.dateText;
+        String age = ageOf(video, now);
+        if (age.isEmpty()) age = relativeOr(page.dateText, now);
         // Expanded (description open): the upload date instead of the relative age.
-        String uploaded = publishedOn(video.published, page.dateText);
+        String uploaded = publishedOnOf(video, page.dateText);
         if (uploaded.startsWith("Published on ")) uploaded = uploaded.substring("Published on ".length());
         if (uploaded.isEmpty()) uploaded = age;
         String expanded = fullCount(views, "view", "views");

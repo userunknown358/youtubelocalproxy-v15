@@ -167,7 +167,9 @@ public class InnertubeEndpoint implements Endpoint {
     /** The videos of the popular feed, without the extra metadata lookups. */
     static List<Video> popularVideos(String region, String category, int resultLimit,
                                      Config config) throws Exception {
-        return BlockList.filter(popularVideosUnfiltered(region, category, resultLimit, config));
+        return DateFilter.backfill(BlockList.filter(popularVideosUnfiltered(region, category, resultLimit, config)),
+                category != null && !category.isEmpty() ? new String[]{category} : DateFilter.homeSeeds(),
+                resultLimit, config);
     }
 
     private static List<Video> popularVideosUnfiltered(String region, String category, int resultLimit,
@@ -718,13 +720,38 @@ public class InnertubeEndpoint implements Endpoint {
      * Results {@code startIndex} (1-based) to {@code startIndex + limit - 1} of a search. Pages
      * already loaded are reused and the following page is prefetched in the background.
      */
+    /** Videos of a search, without the paging and cache of {@link #searchPageUnfiltered}. */
+    static List<Video> searchRaw(String query, int count, Config config) throws Exception {
+        LoadedSearch loaded = new LoadedSearch();
+        loadSearchPages(query, loaded, count, config);
+        List<Video> out = new ArrayList<Video>();
+        for (int i = 0; i < loaded.videos.size() && i < count; i++) out.add(loaded.videos.get(i).copy());
+        return out;
+    }
+
     static SearchPage searchPage(String query, int startIndex, int limit, Config config,
                                  Context context) throws Exception {
         SearchPage found = searchPageUnfiltered(query, startIndex, limit, config, context);
         SearchPage page = new SearchPage();
-        page.videos = BlockList.filter(found.videos);
+        if (DateFilter.active()) {
+            // Settings > Date filter: results from around the cutoff date, not just the old ones
+            // among today's results.
+            List<Video> pool = DateFilter.aroundSearch(query, config);
+            int from = Math.min(Math.max(0, startIndex - 1), pool.size());
+            int to = Math.min(pool.size(), from + limit);
+            List<Video> slice = new ArrayList<Video>();
+            for (int i = from; i < to; i++) slice.add(pool.get(i).copy());
+            page.videos = BlockList.filter(slice);
+            found.hasMore = to < pool.size();
+            found.total = pool.size();
+        } else {
+            page.videos = BlockList.filter(found.videos);
+        }
         for (SearchChannel channel : found.channels) {
-            if (!BlockList.channelBlocked(channel.id, channel.name)) page.channels.add(channel);
+            if (BlockList.channelBlocked(channel.id, channel.name)) continue;
+            if (DateFilter.channelTooNew(channel.id, config)) continue;
+            if (CountryFilter.channelHidden(channel.id, config)) continue;
+            page.channels.add(channel);
         }
         page.playlists = found.playlists;
         page.hasMore = found.hasMore;
@@ -1108,6 +1135,9 @@ public class InnertubeEndpoint implements Endpoint {
             throws Exception {
         WatchPage page = watchPageUnfiltered(videoId, relatedLimit, config, context);
         List<Video> kept = BlockList.filter(page.related);
+        if (DateFilter.active() && !page.video.title.isEmpty()) {
+            kept = DateFilter.backfill(kept, new String[]{page.video.title}, relatedLimit, config);
+        }
         if (kept != page.related) {
             page.related.clear();
             page.related.addAll(kept);
@@ -1319,6 +1349,8 @@ public class InnertubeEndpoint implements Endpoint {
         String published = "";
         /** YouTube marked the time "(edited)". */
         boolean edited;
+        /** The time came from a real date or an "N years ago" label, not from a missing one. */
+        boolean dateKnown;
         /** The like count as YouTube wrote it ("1.2K"), empty when none. */
         String likeCount = "";
         /** The number of replies as YouTube wrote it, empty when none. */
@@ -1543,7 +1575,11 @@ public class InnertubeEndpoint implements Endpoint {
             if (publishedAt.isEmpty()) publishedAt = runs(publishedText);
             // "1 year ago (edited)": the date drops the mark, so keep it apart.
             comment.edited = publishedAt.contains("(");
-            publishedAt = toAtomDate(publishedAt);
+            long labelled = DateFilter.parse(publishedAt, System.currentTimeMillis());
+            comment.dateKnown = labelled > 0;
+            // With the date filter on the label's middle is used, not "exactly N units".
+            publishedAt = comment.dateKnown && DateFilter.active()
+                    ? DateFilter.atom(labelled) : toAtomDate(publishedAt);
             if (id.isEmpty()) id = authorId;
         comment.id = id;
         comment.author = author;
@@ -1596,6 +1632,8 @@ public class InnertubeEndpoint implements Endpoint {
         String continuation = "";
         boolean started;
         long loadedAt;
+        /** Comments left out by the date filter; a page of only those still counts as progress. */
+        int filtered;
         /** youtube.com's short comment count ("2.4M"), from the first page's header. */
         volatile String count = "";
         /** YouTube's own "Comments are turned off" text, when the first page has only that message. */
@@ -1844,8 +1882,12 @@ public class InnertubeEndpoint implements Endpoint {
             // is full or YouTube ends the list. Do not impose an arbitrary page count: long
             // comment threads can contain image-bearing comments much later in the list.
             java.util.Set<String> visitedTokens = new java.util.HashSet<String>();
+            // Settings > Date filter: pages of only too-new comments can run for a long time; stop
+            // after a while with what was found (the chain is kept and goes on at the next call).
+            long deadline = DateFilter.active() ? System.currentTimeMillis() + 12000L : Long.MAX_VALUE;
             while (loaded.comments.size() < limit) {
                 if (loaded.started && loaded.continuation.isEmpty()) break;
+                if (System.currentTimeMillis() > deadline) break;
                 String token = loaded.started ? loaded.continuation
                         : initialCommentsContinuation(videoId, newest);
                 if (!visitedTokens.add(token)) { loaded.continuation = ""; break; }
@@ -1855,6 +1897,7 @@ public class InnertubeEndpoint implements Endpoint {
                 loaded.loadedAt = System.currentTimeMillis();
                 captureCommentExtras(response, videoId);
                 int before = loaded.comments.size();
+                int filteredBefore = loaded.filtered;
                 if (loaded.count.isEmpty()) {
                     loaded.count = commentsCountFromResponse(response);
                 }
@@ -1867,8 +1910,9 @@ public class InnertubeEndpoint implements Endpoint {
                 String next = findCommentsContinuation(response);
                 // A page that brings nothing new, points at itself, or loops to a prior token
                 // is the end of this continuation chain.
+                boolean progress = loaded.comments.size() != before || loaded.filtered != filteredBefore;
                 loaded.continuation = next.isEmpty() || next.equals(token)
-                        || visitedTokens.contains(next) || loaded.comments.size() == before ? "" : next;
+                        || visitedTokens.contains(next) || !progress ? "" : next;
             }
             if (newest) {
                 java.util.Collections.sort(loaded.comments, new NewestFirst());
@@ -1933,8 +1977,19 @@ public class InnertubeEndpoint implements Endpoint {
                     break;
                 }
             }
-            if (!known) loaded.comments.add(comment);
+            if (known) continue;
+            if (DateFilter.commentTooNew(comment) || CountryFilter.channelHiddenKnown(comment.authorId)) {
+                loaded.filtered++;
+                continue;
+            }
+            loaded.comments.add(comment);
         }
+    }
+
+    /** Forgets the loaded comment lists, so a changed date filter takes effect. */
+    static void dropCommentLists() {
+        synchronized (COMMENTS) { COMMENTS.clear(); }
+        synchronized (SEEN_COMMENTS) { SEEN_COMMENTS.clear(); }
     }
 
     // ---- replies and new comments (15.33.34) ----
@@ -2130,7 +2185,8 @@ public class InnertubeEndpoint implements Endpoint {
         String next = findCommentsContinuation(response);
         // Reject a server self-loop here. Cross-page loop detection is repeated by the proxy token
         // route using the returned token's current value before it asks YouTube for another page.
-        page.continuation = next.isEmpty() || next.equals(token) || page.comments.isEmpty() ? "" : next;
+        page.continuation = next.isEmpty() || next.equals(token)
+                || (page.comments.isEmpty() && parsed.filtered == 0) ? "" : next;
         return page;
     }
 
@@ -2285,7 +2341,7 @@ public class InnertubeEndpoint implements Endpoint {
             String id = comment.id;
             String body = comment.text;
             String authorId = comment.authorId;
-            String publishedAt = comment.published;
+            String publishedAt = DateFilter.shiftAtom(comment.published);
             String shownAuthor = comment.author.startsWith("@") ? comment.author : "@" + comment.author;
             xml.append("<entry><id>tag:youtube.com,2008:comment:")
                     .append(XmlUtil.escape(videoId)).append(":").append(XmlUtil.escape(id)).append("</id>")
@@ -2498,7 +2554,9 @@ public class InnertubeEndpoint implements Endpoint {
                         label = runs.optJSONObject(0).optString("text", "");
                     }
                     String token = command.optString("token", "");
-                    if (!label.isEmpty() && !token.isEmpty()) out.add(new String[]{label, token});
+                    // v115: YouTube's "Custom feed" chip is left out of every chip row.
+                    boolean customFeed = label.trim().toLowerCase(Locale.US).startsWith("custom feed");
+                    if (!label.isEmpty() && !token.isEmpty() && !customFeed) out.add(new String[]{label, token});
                 }
                 return;
             }
@@ -2554,10 +2612,17 @@ public class InnertubeEndpoint implements Endpoint {
     }
 
     static List<Video> accountFeed(String browseId, int limit, Config config, String region) {
+        // Settings > Date filter: Subscriptions as they were at the cutoff date.
+        if ("FEsubscriptions".equals(browseId) && DateFilter.active() && YouTubeAuth.signedIn()) {
+            List<Video> around = DateFilter.subscriptionsAround(limit, config);
+            if (!around.isEmpty()) return around;
+        }
         List<Video> found = accountFeedUnfiltered(browseId, limit, config, region);
         // The other feeds are the account's own lists, which stay whole.
-        return "FEwhat_to_watch".equals(browseId) || "FEsubscriptions".equals(browseId)
-                ? BlockList.filter(found) : found;
+        if ("FEwhat_to_watch".equals(browseId) || "FEsubscriptions".equals(browseId)) {
+            return DateFilter.backfill(BlockList.filter(found), DateFilter.homeSeeds(), limit, config);
+        }
+        return DateFilter.filterResolving(found, config, 40);
     }
 
     private static List<Video> accountFeedUnfiltered(String browseId, int limit, Config config, String region) {
@@ -2584,7 +2649,8 @@ public class InnertubeEndpoint implements Endpoint {
     }
 
     static List<Video> homeRecommendations(int limit, Config config, String region) {
-        return BlockList.filter(homeRecommendationsUnfiltered(limit, config, region));
+        return DateFilter.backfill(BlockList.filter(homeRecommendationsUnfiltered(limit, config, region)),
+                DateFilter.homeSeeds(), limit, config);
     }
 
     private static List<Video> homeRecommendationsUnfiltered(int limit, Config config, String region) {
@@ -2776,6 +2842,13 @@ public class InnertubeEndpoint implements Endpoint {
      * guideEntryRenderer that opens a UC... channel): {id, name, avatar}, guide order.
      */
     static List<String[]> subscribedChannels(Config config) {
+        List<String[]> all = subscribedChannelsAll(config);
+        // Settings > Date filter: subscribed channels created after the cutoff are not listed.
+        List<String[]> shown = DateFilter.active() ? DateFilter.filterChannels(all, config) : all;
+        return CountryFilter.active() ? CountryFilter.filterChannels(shown, config) : shown;
+    }
+
+    static List<String[]> subscribedChannelsAll(Config config) {
         List<String[]> channels = new ArrayList<String[]>();
         if (!YouTubeAuth.signedIn()) return channels;
         List<String[]> cached = subscribedCache;
@@ -2821,6 +2894,10 @@ public class InnertubeEndpoint implements Endpoint {
      * into each video: the Library's Recent shelf. Empty when not signed in or when YouTube gave
      * nothing. Kept for a few minutes like the playlists.
      */
+    static void dropHistory() {
+        historyCache = null;
+    }
+
     static List<Video> watchHistory(int limit, Config config) {
         List<Video> history = new ArrayList<Video>();
         if (!YouTubeAuth.signedIn()) return history;
@@ -2838,6 +2915,8 @@ public class InnertubeEndpoint implements Endpoint {
                 }
                 history.add(video);
             }
+            // Settings > Date filter: History cards carry no upload date, so it is looked up.
+            history = CountryFilter.filterVideos(DateFilter.filterResolving(history, config, 40), config, 40);
             if (!history.isEmpty()) {
                 historyCache = new ArrayList<Video>(history);
                 historyAt = System.currentTimeMillis();
@@ -3780,8 +3859,8 @@ public class InnertubeEndpoint implements Endpoint {
         String category = XmlUtil.escape(video.category);
         xml.append("<entry><id>").append(XmlUtil.escape(videoUrl)).append("</id>")
             .append("<youTubeId id='").append(safeId).append("'>").append(safeId).append("</youTubeId>")
-            .append("<published>").append(XmlUtil.escape(toAtomDate(video.published))).append("</published>")
-            .append("<updated>").append(XmlUtil.escape(toAtomDate(video.published))).append("</updated>")
+            .append("<published>").append(XmlUtil.escape(DateFilter.shiftAtom(toAtomDate(video.published)))).append("</published>")
+            .append("<updated>").append(XmlUtil.escape(DateFilter.shiftAtom(toAtomDate(video.published)))).append("</updated>")
             .append("<title type='text'>").append(safeTitle).append("</title>")
                 .append("<content type='text'>").append(safeDescription).append("</content>")
             .append("<link rel='http://gdata.youtube.com/schemas/2007#video.related' href='")
@@ -3807,7 +3886,7 @@ public class InnertubeEndpoint implements Endpoint {
             .append("<media:thumbnail yt:name='default' url='http://i.ytimg.com/vi/").append(safeId)
             .append("/0.jpg' height='240' width='320' time='00:00:00'/>")
             .append("<yt:duration seconds='").append(durationSecondsPublic(video.duration)).append("'/>")
-            .append("<yt:uploaded>").append(XmlUtil.escape(toAtomDate(video.published))).append("</yt:uploaded>")
+            .append("<yt:uploaded>").append(XmlUtil.escape(DateFilter.shiftAtom(toAtomDate(video.published)))).append("</yt:uploaded>")
             .append("<yt:uploaderId>").append(safeChannelId).append("</yt:uploaderId>")
             .append("<yt:videoid id='").append(safeId).append("'>").append(safeId).append("</yt:videoid>")
             .append("<youTubeId id='").append(safeId).append("'>").append(safeId).append("</youTubeId>")

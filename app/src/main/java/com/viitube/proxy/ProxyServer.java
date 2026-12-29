@@ -92,6 +92,7 @@ public class ProxyServer extends NanoHTTPD {
         register("/youtube/accounts/registerDevice", new RegisterDeviceEndpoint());
         register("/proxy/ytbt", new RegisterDeviceEndpoint());
         register("/proxy/names", new NamesReportEndpoint());
+        register("/proxy/recent", new RecentReportEndpoint());
         register("/proxy/token", new ProxyLoginEndpoint());
         register("/proxy/account", new ProxyLoginEndpoint());
         register("/proxy/signedin", new ProxyLoginEndpoint());
@@ -180,6 +181,12 @@ public class ProxyServer extends NanoHTTPD {
     @Override
     public Response serve(IHTTPSession session) {
         String uri = session.getUri();
+        // Settings > Date filter: a date before January 1st 2006 makes every page answer 400,
+        // the signed-in channel's page included.
+        if (DateFilter.belowMinimum()) {
+            return newFixedLengthResponse(Response.Status.BAD_REQUEST, "text/plain",
+                    "400: date filter date is before January 1st 2006");
+        }
         String[] segments = uri.replaceAll("^/", "").split("/");
 
         for (Route r : routes) {

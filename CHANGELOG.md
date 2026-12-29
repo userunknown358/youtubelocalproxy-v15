@@ -1,3 +1,135 @@
+## Source v131: minimum date 2006-01-01 (`YoutubeLocalProxy-v176.apk`, built, NOT device-tested)
+
+- With the date filter on and the set date before January 1st 2006 (`DateFilter.MINIMUM_MS` = 1136073600000, UTC), `ProxyServer.serve` answers EVERY request with HTTP 400 ("400: date filter date is before January 1st 2006") before routing, so all pages and the signed-in channel's page fail (nothing is exempt, not even own-channel or settings-less endpoints). Saving such a date in Settings > Date filter is allowed but shows a warning toast; the field label and hint say 2006-01-01 or later. Switching the filter off or setting a date from 2006-01-01 on restores normal service (the check reads the config on each request).
+- versionCode 176 / 0.5.168. Built by hand as in v117. NOT run on a device.
+
+## Source v130: comments no longer stall behind too-new ones (`YoutubeLocalProxy-v175.apk`, built, NOT device-tested)
+
+- Suspected cause (from the code, not reproduced): `InnertubeEndpoint.comments` pages until `limit` comments pass the filter. On a video whose comments are mostly after the cutoff that is hundreds of pages in ONE request (no page cap by design), so the app could time out and show none - and the comments nearest the date are the last ones reached.
+- Fix: with the date filter on the loop stops after 12 s with what it has; the continuation chain is kept (`loaded.continuation`, `hasMoreComments` stays true) so the next call reads on. Without the filter nothing changed.
+- Unchanged and still approximate: a comment's label ("N years ago") is +-half a unit; comments are placed at the label's middle.
+- If comments near the date are still missing, the likely other cause is the label parse of the comment time in this app version's comment shape (`parseComment` -> `DateFilter.parse`); check `comment.dateKnown` on a real response.
+- versionCode 175 / 0.5.167. Built by hand as in v117. NOT run on a device.
+
+## Source v129: Hidden countries (Settings > Hidden countries) (`YoutubeLocalProxy-v174.apk`, built, NOT device-tested)
+
+- New setting `hidden_countries` (names like "United States" or two-letter codes like "US", comma-separated; codes are turned into English country names with `Locale`). Channels whose About page names one of them are hidden, with their videos and comments. Own channel exempt; a channel that names no country is never hidden. New class `CountryFilter` (channel id -> country, persisted in SharedPreferences "countryfilter", filled by `ChannelEndpoint.fetchChannelInfo` from `ChannelInfo.country`, which was already parsed from the About panel).
+- Where: `BlockList.filter` (Home, chips, Search, Related, Popular, Shorts: countries of the list's channels are looked up first, up to 40 new channels, six at a time via `DateFilter.LOOKUPS`), search channel results and the channel page (`YoutubeiEndpoint.browse`, 400 like a blocked channel) look the country up; `subscribedChannels` (channel list/bar; subscriptions feed source), History (`watchHistory`) and playlists (`PlaylistEndpoint.fetchPlaylist`) filter too; comments (`addComments`) use only countries already known (no request per author). `CountryFilter.changed()` stales caches and comment/history/community caches on save. "Forget learned channel countries" button.
+- Caveats: the country is whatever the channel owner chose on YouTube (many give none, they stay visible); first load of a list with many unseen channels is slower; failed lookups keep the channel and retry next time; Community posts and channel Home shelves are not country-filtered (the channel page itself is blocked).
+- versionCode 174 / 0.5.166. Built by hand as in v117. NOT run on a device.
+
+## Source v128: videos a few months after the cutoff no longer slip through (`YoutubeLocalProxy-v173.apk`, built, NOT device-tested)
+
+- Cause (inferred): since v125 a "N years ago" label counts as N+0.5 years, so up to half a year of error remains either way; the exact-date lookup for such borderline videos was capped at 12 per list and missing on several paths, so videos 6-7 months after the cutoff could pass as "before".
+- Fix: `DateFilter.resolveBorderline` now covers unknown AND borderline dates everywhere: cap 40 in `BlockList.filter` and channel uploads (`dropTooNew`), 60 per round in playlists (`PlaylistEndpoint.visible`), History/own lists (`filterResolving`, via `resolveDates`), and the around-search pool (`aroundSearch` resolves the raw results before dropping too-new ones). Lookups run 6 at a time and are cached (`DATES`), so a first load of a busy feed can take several seconds longer.
+- Still approximate: comments and Community posts near the cutoff (labels only, up to +-half a unit; "N years ago" = +-6 months), videos past the cap, and videos whose lookup failed (the midpoint is used).
+- versionCode 173 / 0.5.165. Built by hand as in v117. NOT run on a device.
+
+## Source v127: ages on the watch page and in old-app feeds counted from the cutoff (`YoutubeLocalProxy-v172.apk`, built, NOT device-tested)
+
+- Cause (inferred from the code): the watch page used YouTube's own date text ("3 years ago", "Mar 5, 2015") unchanged whenever the video had no machine-readable date, so a video opened from Subscriptions showed today's age. Now `YoutubeiResponses.relativeOr` counts that text from the cutoff (`slimMetadata`, Shorts-style header, `publishedOnOf` fallback), like the list cards.
+- Old (GData/Atom) apps compute "N years ago" against the phone's clock: with the filter on, `DateFilter.shiftAtom` moves a date at or before the cutoff forward by (now - cutoff) in the video feeds (`InnertubeEndpoint` entries, `ChannelEndpoint` uploads feed) and the comments feed, so they read as they did at the cutoff (this reverses the v118 "not changed" note for those feeds). Videos with no readable date keep today's.
+- Not changed: exact calendar dates ("Published on Mar 5, 2015") stay the real date; the channel entry's fixed 2005 date.
+- versionCode 172 / 0.5.164. Built by hand as in v117. NOT run on a device.
+
+## Source v126: subscribed channels created after the cutoff are hidden (`YoutubeLocalProxy-v171.apk`, built, NOT device-tested)
+
+- `InnertubeEndpoint.subscribedChannels` (Subscriptions channel bar/list, Subscriptions feed source, Home channel strips) now returns `DateFilter.filterChannels(...)` when the filter is on: channels whose "Joined" date is after the cutoff are dropped, your own channel never. Creation dates of up to 60 not-yet-known channels are looked up per call (6 threads, 40 s, remembered on the phone); a channel whose date cannot be read is kept (and tried again next time). The raw list stays available as `subscribedChannelsAll` (used by `AccountActions` for subscribe/unsubscribe state).
+- versionCode 171 / 0.5.163. Built by hand as in v117. NOT run on a device.
+
+## Source v125: fewer videos wrongly hidden near the cutoff (`YoutubeLocalProxy-v170.apk`, built, NOT device-tested)
+
+- Cause (inferred, not seen on a device): a label "N years/months/weeks/days ago" was read as exactly N units, i.e. the newest the video could be; the real age is between N and N+1 units, so videos up to a unit before the cutoff were judged "after" it and hidden (a year of error for "years ago"). `DateFilter.parse` now takes the middle (N + 0.5 units) for day-and-longer units; seconds/minutes/hours unchanged. Same for comments (`comment.published` is made from that middle while the filter is on) and Community posts. Ages shown as of the cutoff use the same value.
+- Exact date for the unclear ones: `DateFilter.borderline(label)` = the label's possible range (half a unit either way) holds the cutoff (or the window start). `BlockList.filter` and `ChannelEndpoint.dropTooNew` call `DateFilter.resolveBorderline` (up to 12 videos per list, 6 threads, metadata publishDate, cached in `DATES`) which writes the exact date into `video.published`, so those videos are judged exactly. Costs a few requests per list; a failed lookup keeps the midpoint.
+- Still approximate: comments and Community posts near the cutoff (no exact date available), and anything past the 12-per-list cap.
+- versionCode 170 / 0.5.162. Built by hand as in v117. NOT run on a device.
+
+## Source v124: shown window off by default (`YoutubeLocalProxy-v169.apk`, built, NOT device-tested)
+
+- The "Months shown before the date" window of v123 is now OFF by default (`DEFAULT_MONTHS` 0; key renamed to `date_filter_window_months` so a stored 6 from v123 is dropped): the filter shows everything up to the cutoff day again - videos, comments, Community posts, History, playlists - with no lower limit. The window stays available as an option (a number > 0). Subscriptions at the cutoff then show each channel's newest uploads up to the date.
+- versionCode 169 / 0.5.161. Built by hand as in v117. NOT run on a device.
+
+## Source v123: Subscriptions as of the cutoff, and a shown window before the date (`YoutubeLocalProxy-v168.apk`, built, NOT device-tested)
+
+- New setting "Months shown before the date" (`date_filter_months`, default 6, 0 = no lower limit). With it the filter shows only the window [cutoff - N months, cutoff] instead of "the date and everything before": `DateFilter.lowerBound()`, `outside(time)` used by `videoTooNew`, `commentTooNew` and `labelTooNew` (Community posts). Channels are NOT hidden for being old; items with no readable date are still kept; own channel still exempt. `ChannelEndpoint.loadUploads` stops scanning a channel's newest-first uploads once the last readable date is before the window (`DateFilter.beyondWindow`), so it does not read 1500 uploads of a channel with nothing in the window.
+- Subscriptions (`accountFeed("FEsubscriptions")`, all callers): with the filter on it is built by `DateFilter.subscriptionsAround`: up to 40 subscribed channels (`subscribedChannels`), six at a time, each `ChannelEndpoint.loadUploads(id, 6)` (already window-filtered), merged, newest first, block list applied, cut to `limit`, kept 10 min (`SUBS`, cleared by `changed()`). If it ends up empty the normal feed (filtered/backfilled) is used. Cost: up to 40 channel reads on a cold load; channels known to be created after the cutoff are skipped.
+- The around-search/backfill pools also respect the window (they use `videoTooNew`), so they hold fewer videos than in v122.
+- The own-channel "6 months ago" display (v121) is unchanged and independent of the new window setting.
+- versionCode 168 / 0.5.160. Built by hand as in v117. NOT run on a device.
+
+## Source v122: date filter on History and playlists, and videos from around the cutoff (`YoutubeLocalProxy-v167.apk`, built, NOT device-tested)
+
+- History (`watchHistory`, and `accountFeed` for FEhistory/other own lists) and playlists (`PlaylistEndpoint.fetchPlaylist`, incl. Watch later) are filtered. Their cards carry no upload date, so `DateFilter.resolveDates` looks it up (`PlayerLookup.fetchUploadMetadata`, microformat publishDate; 6 threads, cap 40 per history call / 60 per playlist round, 25 s timeout, results kept in an in-memory LRU `DATES`, also written into `video.published`). A video whose date cannot be had is kept. `fetchPlaylist` now pages until enough videos survive the filter (still capped by MAX_PAGES); a channel's own "UU" uploads list is not filtered there (own channel exempt). History reads only YouTube's first page (about 20-30 videos) - not paged.
+- Videos from around the cutoff: `DateFilter.aroundSearch(query)` = the query alone + " <year>", " <Month> <year>", " <year-1>" (40 results each via new `InnertubeEndpoint.searchRaw`), de-duplicated, everything after the cutoff dropped, ordered by closeness of upload to the cutoff (no readable date = last); cached 10 min. YouTube has no date-range search, so this is a text heuristic: it finds videos that mention the year or happen to be from then, not every video from that period.
+  - Search (`searchPage`): with the filter on, the result list IS the around-search pool, paged by index (channels/playlists cards still come from the normal first page).
+  - Home, Subscriptions, Popular and the watch page's Related: after the normal filtering `DateFilter.backfill` tops the list up from around-search pools: Home/Subscriptions/Popular seeds "popular, music, gaming, news, funny, trailer" (Popular with a category uses the category), Related uses the video's title. Backfilled videos come after the ones YouTube sent. Chip feeds (Home chips) are only filtered, not backfilled.
+  - Cost: a backfilled feed makes up to 4 searches per seed (first load, then cached 10 min).
+- `DateFilter.changed()` also clears the around cache and the history cache.
+- Not done / unverified: nothing run on a device or against YouTube; the metadata field names are those the existing code already reads. Channel Home shelves and Shorts feeds are filtered only. Direct video links still play.
+- versionCode 167 / 0.5.159. Built by hand as in v117.
+
+## Source v121: own channel looks 6 months old under the date filter (`YoutubeLocalProxy-v166.apk`, built, NOT device-tested)
+
+- With the date filter on, the signed-in account's own channel (`BlockList.own`) is shown as made 6 months before the cutoff day (`DateFilter.OWN_MONTHS`, `ownTime`): its videos read "6 months ago" (`YoutubeiResponses.ageOf`) and "Published on <cutoff - 6 months>" on the watch page (`publishedOnOf`), its comments "6 months ago" (`commentAge`), and the channel About line reads "Joined <cutoff - 6 months>" (`DateFilter.ownJoined`). Interpretation: "6 months" is counted back from the cutoff (consistent with the other ages), not from today; the value is a constant, not a setting. Own items are still never hidden.
+- Not changed: feed timestamps for the old (GData) apps. Community posts of the own channel still use the cutoff-shifted real label.
+- versionCode 166 / 0.5.158. Built by hand as in v117. NOT run on a device.
+
+## Source v120: channel Videos section no longer vanishes with the date filter (`YoutubeLocalProxy-v165.apk`, built, NOT device-tested)
+
+- Cause (inferred from the code, not reproduced on a device): `loadUploads`/`loadSortedUploads` asked YouTube for the newest `limit` uploads and only then dropped those after the cutoff; on a channel whose newest uploads were all after it the list came out empty and the Videos section was left out although older videos exist.
+- Fix: both are now wrappers around `loadUploadsRaw`/`loadSortedUploadsRaw`; with the filter on they ask for 3x more (at least +100, up to `FILTER_SCAN_MAX` 1500) until `limit` videos survive or the channel has no more. Cost: a channel with a long run of new uploads makes more requests (the UU playlist is paged incrementally; the Videos-tab fallback re-reads from the start each round).
+- Still hidden on purpose: a channel created after the cutoff (the whole page answers 400, like a blocked channel) and channels whose every video is after it. Home-tab shelves that end up empty are dropped.
+- versionCode 165 / 0.5.157. Built by hand as in v117. NOT run on a device.
+
+## Source v119: date filter on Community posts (`YoutubeLocalProxy-v164.apk`, built, NOT device-tested)
+
+- `ChannelEndpoint.communityPage` drops posts whose label ("2 years ago") is after the cutoff (`DateFilter.labelTooNew`); a page of only dropped posts no longer ends the list (`dropped` counter). Post ages are shown as of the cutoff day (`YoutubeiResponses.postAge`, keeps "(edited)"). `DateFilter.changed()` also clears the post cache (`ChannelEndpoint.dropCommunity`). Posts with an unreadable label are kept. Same 365-day approximation as before.
+- versionCode 164 / 0.5.156. Built by hand as in v117. NOT run on a device; the post label format is taken from existing code.
+
+## Source v118: ages shown as of the cutoff date (`YoutubeLocalProxy-v163.apk`, built, NOT device-tested)
+
+- With the date filter on, `YoutubeiResponses.relativeTime` counts a video's/comment's age from the cutoff day instead of today: a video that is "10 years ago" with a cutoff 3 years back now reads "7 years ago". Relative labels YouTube sends ("10 years ago") are parsed by `DateFilter.parse` for this (before, only ISO/compact labels were converted; the others passed through). Items with an unreadable label, or dated after the cutoff (own channel), keep the normal text.
+- Not changed: absolute dates ("Published on Oct 3, 2024"), the Atom timestamps the old (GData) apps get in feeds (those apps compute the age against the phone's clock), the channel "Joined" line. Same approximation as v117 for relative labels (year = 365 days), so "7 years ago" can be off by a unit.
+- Built by hand as in v117. versionCode 163 / 0.5.155. NOT run on a device.
+
+## Source v117: Date filter (Settings > Date filter) (`YoutubeLocalProxy-v162.apk`, built, NOT device-tested)
+
+- New setting: a cutoff date (yyyy-MM-dd, UTC) and a switch. When on, everything made AFTER the cutoff day is left out: videos uploaded after it, channels created after it, comments written after it. The cutoff day itself is kept. Config keys `date_filter_on`, `date_filter_date`. Settings page `DATEFILTER` in `SettingsActivity` (`dateFilter()`, saved in `apply()`; a bad date switches the filter off and shows a toast). Changing it calls `DateFilter.changed()` = `BlockList.touch()` (stales the answer caches) + `InnertubeEndpoint.dropCommentLists()`.
+- New class `DateFilter`: `parse(label, now)` reads ISO dates, "Mar 5, 2015" (also with "Joined "/"Published on "), and relative labels ("3 years ago", "Streamed 2 weeks ago", "1d ago"; month = 30 days, year = 365 days, same as `toAtomDate`). Unreadable text = unknown = item KEPT (never hide what cannot be dated). Own channel is exempt, like the block list.
+- Videos: `BlockList.filter` (Home, chips, Search, Related, Popular, Shorts feeds) also calls `DateFilter.videoTooNew`; channel uploads lists (`ChannelEndpoint.loadUploads`, `loadSortedUploads` via `dropTooNew`) and the channel Home shelves (`readShelf`) filter too.
+- Channels: creation date = "Joined ..." of the About panel, remembered by `ChannelEndpoint.fetchChannelInfo` -> `DateFilter.rememberJoined` (persisted, SharedPreferences "datefilter"). Search channel results (`searchPage`) and the channel page (`YoutubeiEndpoint.browse`, answers 400 like a blocked channel) look the date up (one request, cached 1 h by `fetchChannelInfo`); feeds and comments use only dates already learned (no extra requests). A video/comment whose channel is known to be too new is hidden even if its own label is fuzzy.
+- Comments: `InnertubeEndpoint.addComments` drops comments after the cutoff before they enter the loaded list, so offsets, "more" and sorting stay consistent; `LoadedComments.filtered` counts them so a page of only filtered comments does not end the continuation chain (top-level and replies). New `Comment.dateKnown` (false when YouTube gave no time; `toAtomDate` would otherwise turn "" into "now").
+- Precision: relative labels are approximate. "3 years ago" = 3 x 365 days before now, the real date is up to a year older, so items near the cutoff may be hidden although they were just before it (the filter errs toward hiding).
+- NOT covered: playlists (`PlaylistEndpoint`, including Watch later/History), the watch page of a video opened directly (a too-new video opened by link still plays; only lists are filtered), Community posts, the Subscriptions channel list. Live streams that are on now have no label and are kept.
+- Verified: whole tree compiles with javac (--release 8) against tools/android.jar + nanohttpd + conscrypt (generated `R` stubbed; the only errors without the stub are the usual missing R); `DateFilter.parse`/`normalizeDay`/`parseDay` run on a plain JVM with the sample labels above. APK built by hand (no Gradle here): aapt2 compile/link (`--custom-package com.viitube.proxy`, manifest versionCode/versionName patched to 162/0.5.154), javac -source 8 -target 8 -parameters, d8 --min-api 9 (nanohttpd + conscrypt classes), conscrypt jni libs for 4 ABIs, zipalign -p 4, apksigner with debug.keystore; v1/v2/v3 verify and zipalign pass. NOT run: Gradle build, any device, any real YouTube answer (the shape of "Joined ..." text and the comment labels is taken from existing code, not seen live).
+- versionCode 162 / 0.5.154.
+
+## Source v116: Explore page with category tiles (`YoutubeLocalProxy-v116.apk`, built, NOT device-tested)
+
+- Screenshots 89370/89371. The 15.33.34 client (YouTube_Vanced15.apk) has no tile grid and no tile pictures (the art in the screenshots is sent by YouTube's servers), so: FEexplore (15.33+, no category param) = three two-card shelves (Trending | Music, Gaming | News, Movies & Shows | Fashion & Beauty), then "Trending videos". `YoutubeiResponses.explorePage`, `exploreTileRow`; cards are `VideoCardProto` with a browse endpoint (new `setEndpoint`) and only a picture.
+- Tile pictures: `IconEndpoint` explore_KEY.png, 480x270, rounded, colour gradient, label, white icon. Icons are the client's own drawables, converted to white PNGs in assets (`explore_ic_trending/music/gaming/news/movies.png`: quantum_gm_ic_youtube_trending_grey600_24, quantum_ic_music_note_white_24, ic_gamepad_black_24dp, quantum_ic_breaking_news_alt_1_black_24, quantum_ic_local_movies_grey600_24). No Fashion icon in the client: the hanger is drawn.
+- A tile browses FEexplore with `vtpcat:NAME` (existing category list with the chip row); Fashion added to `TRENDING_CATEGORIES`; Trending opens the whole chart. The chip "All" on those pages returns to the tiles. Cache key exploretiles_GL_v1.
+- Unverified: that the carousel cards draw without a title, their width (two per row only if the card width allows it) and the picture's aspect in the card. Not done: the "Artist/Creator on the Rise" feature (server-side data).
+- versionCode 161 / 0.5.153.
+
+## Source v115: "Custom feed" chip removed (`YoutubeLocalProxy-v115.apk`, built, NOT device-tested)
+
+- Chips YouTube sends (Home and the related list on the watch page) are read in `InnertubeEndpoint.collectChips`; a chip labelled "Custom feed" is dropped there. The proxy has no such chip of its own, so if it still shows, it is drawn by the client.
+- versionCode 160 / 0.5.152.
+
+## Source v114: Recent shelf, second attempt + report page (`YoutubeLocalProxy-v114.apk`, built, NOT device-tested)
+
+- v113 did not bring the shelf back. Cause still unknown. The history cards are now identical to the Watch later cards that are known to draw: plain thumbnail, no progress overlay, no painted bar.
+- History entries go through the same test as Watch later (valid id, title, channel); if none passes, Watch later is listed.
+- New page http://127.0.0.1:8080/proxy/recent: the app version, every history entry the last Library answer saw (ok/skip, channel, duration, watched %) and how many videos the shelf got. Open the Library, then this page.
+- versionCode 159 / 0.5.151.
+
+## Source v113: Recent shelf with a real history, History list as compact rows (`YoutubeLocalProxy-v113.apk`, built, NOT device-tested)
+
+- Screenshot 89364 (target): History videos as compact rows (small thumbnail left, title, channel, "age - views", 3-dot menu, duration badge). `FEhistory` is now always sent as compact rows (was the wide feed cards on 14.38+).
+- Recent shelf vanished when the account had a real watch history, but drew with Watch later videos. The only differences: history videos have progress > 0 (the card then carried the resume-playback overlay 110282477) and may have no channel. Inferred cause, not confirmed on a device: the resume overlay. It is no longer sent; the progress bar is painted into the thumbnail (`/proxy/thumb/ID_PERCENT.jpg`) on every client. Entries without a channel are skipped.
+- versionCode 158 / 0.5.150.
+
 ## v158 (source v89): v157 reverted (`YoutubeLocalProxy-v158.apk`, built, NOT device-tested)
 - Screenshot 85790 (v157): text first, name/time under it, icons spread to the edges = the `backstage_post` layout. I misread the branch in `Lrav.d`: the loop tests `v4 == 1` -> flag X + `ac` (backstage_post) and `v4 == 5` -> flag Y + `aa` (comment_infoline_above); so raw 5 was right for 17.03.38 and v157's "raw 1" was wrong. The v157 entry's cause text is wrong; ignore it.
 - `infolineAboveStyle()` returns 5 again. Cache key comments_v8_. versionCode 128 / 0.5.120.

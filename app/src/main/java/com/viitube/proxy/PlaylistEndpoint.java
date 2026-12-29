@@ -177,8 +177,9 @@ public class PlaylistEndpoint implements Endpoint {
                 addPage(response, loaded);
                 loaded.loadedAt = System.currentTimeMillis();
             }
+            boolean ownUploads = cacheId.startsWith("UU") && BlockList.own("UC" + cacheId.substring(2));
             for (int page = 0; page < MAX_PAGES && !loaded.continuation.isEmpty()
-                    && loaded.videos.size() < limit; page++) {
+                    && visible(loaded, ownUploads, config) < limit; page++) {
                 JSONObject nextPage = InnertubeEndpoint.request("browse", InnertubeEndpoint.context(config)
                         .put("continuation", loaded.continuation), config);
                 int previousSize = loaded.videos.size();
@@ -195,12 +196,31 @@ public class PlaylistEndpoint implements Endpoint {
             playlist.author = loaded.metadata.author;
             playlist.authorId = loaded.metadata.authorId;
             playlist.total = loaded.metadata.total;
-            playlist.hasMore = !loaded.continuation.isEmpty() || loaded.videos.size() > limit;
-            for (int i = 0; i < loaded.videos.size() && i < limit; i++) {
-                playlist.videos.add(loaded.videos.get(i).copy());
+            // Settings > Date filter: videos uploaded after the cutoff date are left out.
+            List<InnertubeEndpoint.Video> shown = new ArrayList<InnertubeEndpoint.Video>();
+            CountryFilter.resolveVideos(loaded.videos, config, 40);
+            for (InnertubeEndpoint.Video video : loaded.videos) {
+                if (!ownUploads && DateFilter.videoTooNew(video)) continue;
+                if (CountryFilter.videoHidden(video)) continue;
+                shown.add(video);
+            }
+            playlist.hasMore = !loaded.continuation.isEmpty() || shown.size() > limit;
+            for (int i = 0; i < shown.size() && i < limit; i++) {
+                playlist.videos.add(shown.get(i).copy());
             }
             return playlist;
         }
+    }
+
+    /** How many of the loaded videos the date filter lets through (all of them when it is off). */
+    private static int visible(LoadedPlaylist loaded, boolean ownUploads, Config config) {
+        if (ownUploads || !DateFilter.active()) return loaded.videos.size();
+        DateFilter.resolveBorderline(loaded.videos, config, 60);
+        int count = 0;
+        for (InnertubeEndpoint.Video video : loaded.videos) {
+            if (!DateFilter.videoTooNew(video)) count++;
+        }
+        return count;
     }
 
     /** Adds every video of a page (a page is never cut, or its rest would be skipped). */
