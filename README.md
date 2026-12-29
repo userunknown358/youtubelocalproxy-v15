@@ -170,6 +170,41 @@ phone mint a token (`PoTokenMinter`, Android 6 and newer; see
 (if the phone can mint one) → YouTube's own streams from the clients above (checked for a complete file) → the 360p
 file with sound. If muxing fails at any point, the 360p stream is used.
 
+### Playback on older Android (below 6.0)
+
+Phones on Android 5.1 and older cannot mint a proof-of-origin token and often cannot open
+YouTube's or an instance's links themselves, so the proxy does more of the work for them. These
+changes (source v98 to v110) were built from logs of Android 4.4 phones; the changelog marks them
+*built, not device-tested*, so treat the list as the design, not a guarantee.
+
+- **Links are relayed, not redirected.** The phone's player is sent to the proxy, which fetches
+  the stream and passes it on (`VideoRedirectEndpoint.relay`). This covers instance links too, which old
+  phones often cannot open. If YouTube answers `401` or `403` partway through, the link is looked up
+  again and the download carries on, and the stored plan and lookups for that video are dropped.
+- **Links are tested before use.** A video or audio link is checked at its end before muxing. A refused
+  link moves on to another instance or client instead of failing in the middle of the video.
+- **YouTube's own servers first.** The option *Play from YouTube's own servers* is on by default.
+  The `IOS_PRODUCER` client is tried first for video and audio streams. Enabled instances are only a fallback
+  (turn the option off to try the instances first).
+- **Optional third-party instances.** Android below 6.0 can use Invidious instances from a JSON list
+  (*Use third-party Invidious instances*, off by default), with the proxy's own lookups as the fallback. A
+  self-hosted instance is a separate option, also off by default, with a Reset instance button.
+- **Muxing is sized for small phones.** A classic MP4 now covers up to 3000 fragments on every device
+  (small heaps were limited to 500, about 28 minutes), fragment headers are read 12 at a time instead of 32,
+  and plans stored by older builds are not reused.
+- **No direct 360p link.** When no client gives a 360p file, the proxy muxes one from the separate
+  streams before giving up.
+- **Long videos use HLS.** A video longer than the muxing limit cannot be muxed in the time the
+  app waits (it freezes on the spinner, then shows black). Below Android 6.0 such a video is played
+  from YouTube's own HLS playlist (up to 360p) through `/hls/VIDEO/index.m3u8` (`HlsEndpoint`), which
+  the proxy relays segment by segment, so nothing is muxed first. If no client offers a playlist, or the video is
+  the account's own private one, the direct 360p file is used.
+- **Less stutter in playlists.** `NowPlaying` remembers which video the player is reading. While one is
+  playing, no muxed file or background sound is prepared for another video, and the timer that cleared every
+  cache every 7 seconds is gone (the Clear cache button stays).
+
+Logs: `adb logcat -s VideoRedirect Mp4Mux Hls`.
+
 Useful when something does not play: `adb logcat -s Mp4Mux VideoRedirect`.
 
 ## Video search
