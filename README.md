@@ -512,7 +512,7 @@ install can fail; the proxy then logs the failure and serves plain HTTP only.
 ## Configuration
 
 The app's main screen has the switch that runs the proxy and **Settings**. Settings
-opens a list of categories - Playback, Watch page, Data, Layout, Mod Menu, Blocked, Storage - and each of
+opens a list of categories - Playback, Watch page, Data, Layout, Mod Menu, Blocked, Hidden countries, Date filter, Storage - and each of
 them is a page of its own, with its options and a line under each saying what it does. Settings are written to `files/config.json`, so they can also be pushed with
 `adb push config.json /data/data/net.truehosting.ytproxy/files/config.json`.
 
@@ -690,6 +690,77 @@ feed from what this phone searched for (next section).
 Also kept on the phone only: **Blocked** (Settings, Blocked) lists the videos and channels you chose not to
 see ("Not interested", "Don't recommend channel", "Block channel"), and feeds, search and Up next are filtered
 as they are read (`BlockList`).
+
+## Date filter
+
+**Settings, Date filter** turns the apps into a view of YouTube as it was on a day you choose. With a cutoff
+date (`yyyy-MM-dd`, UTC, 2006-01-01 or later) and the switch on, everything made **after** that day is left
+out: videos uploaded after it, channels created after it, and comments and Community posts written after it.
+The cutoff day itself is kept. The keys are `date_filter_on` and `date_filter_date`. Your own channel is
+exempt. A date before 2006-01-01 can be saved (with a warning), but then the proxy answers every request
+with HTTP 400 until the filter is switched off or the date is changed (`DateFilter.MINIMUM_MS`).
+(`DateFilter`, `BlockList.filter`, `ChannelEndpoint`, `InnertubeEndpoint`)
+
+**How a date is read.** YouTube often gives only a label such as "3 years ago". `DateFilter.parse` turns
+exact dates ("Mar 5, 2015", ISO dates, with "Joined " or "Published on ") into exact times, and relative labels
+into the middle of their range (a month is 30 days, a year 365; "N years ago" counts as N + 0.5 years).
+Labels near the cutoff are *borderline*: the proxy then looks up the exact upload date from the video's
+metadata (up to 40 videos per list, six at a time, kept in a memory cache) so they are judged exactly. An item
+whose time cannot be read at all is kept, because hiding everything undatable would empty most feeds. A
+channel's creation date is the "Joined" line of its About page; search results and the channel page look it up,
+while feeds only use dates already learned and kept on the phone.
+
+**Where it applies.** Home and its chips, Search, Related, Popular and Shorts feeds; a channel's uploads, its
+Home shelves and its Community posts; comments (including replies); History, Watch later and other playlists;
+the Subscriptions channel list; and the channel page itself (a channel created after the cutoff answers 400,
+like a blocked channel). A video opened by a direct link still plays.
+
+**What is shown as of the cutoff.** Ages are counted from the cutoff day instead of today: a video that is
+"10 years ago" with a cutoff three years back reads "7 years ago" in lists, on the watch page, in comments and
+in the feeds of the old (GData) apps. Your own channel looks six months old at the cutoff (`OWN_MONTHS`).
+
+**Filling the gaps.** Because a filtered feed is often thin, the proxy tops it up:
+- **Search** is built from a text search around the cutoff (the query alone plus ` <year>`, ` <month> <year>`
+  and ` <year-1>`), everything after the cutoff dropped, ordered by how close the upload is to it. YouTube has no
+  date-range search, so this is a heuristic: it finds videos that mention the year or happen to be from then, not
+  every video from that period.
+- **Home, Subscriptions, Popular and Related** are topped up from the same kind of pool, after the videos YouTube
+  sent (Home chips are only filtered).
+- **Subscriptions** is built from the newest uploads of up to 40 subscribed channels, merged newest first,
+  and cached for ten minutes.
+- A channel's Videos tab scans further back than the normal page until enough old videos are found.
+
+An optional *Months shown before the date* window (off by default) limits the view to
+`[cutoff - N months, cutoff]`. Changing the date or the window clears the affected caches. The costs are more
+requests on a first load (a busy feed can take several seconds longer) and approximate results near the cutoff,
+especially for comments and Community posts, which only have labels.
+
+## Hidden countries
+
+**Settings, Hidden countries** takes a comma-separated list of country names ("United States") or two-letter
+codes ("US", turned into English names with `Locale`). Channels whose About page names one of them are hidden,
+with their videos and comments; a channel that names no country is never hidden, and your own channel is
+exempt (`CountryFilter`). Because the country costs a request per channel, lists look up the channels they
+show (up to 40 new ones per list, six at a time) and remember the answers on the phone; comments only use
+countries already known, and the Community posts and channel Home shelves are not country-filtered (the
+channel page itself is blocked). *Forget learned channel countries* clears what was learned.
+
+## Explore, History and the Recent shelf
+
+- **Explore (15.33+).** `FEexplore` is a page of category tiles: Trending, Music, Gaming, News, Movies & Shows
+  and Fashion & Beauty as two-card shelves, then "Trending videos". The client has no tile grid and no tile
+  pictures, so the proxy draws each tile (`IconEndpoint`, `explore_KEY.png`: a rounded gradient with a label and
+  a white icon taken from the client's own drawables) and sends it as a card with a browse endpoint. A tile
+  opens that category's chart (`vtpcat:NAME`) with its chip row; the chip "All" returns to the tiles.
+- **History** (`FEhistory`) is sent as compact rows: a small thumbnail, the title, the channel, "age - views" and
+  the duration.
+- **Recent** shelf (Library, 14.x and newer) is built from the watch history, with the red progress bar painted
+  into the thumbnail by `WatchedThumbEndpoint`; if nothing in the history passes the checks (a valid id, a title
+  and a channel), Watch later is listed instead.
+- The "Custom feed" chip YouTube adds to Home and Related is dropped.
+- **Report pages**, for finding out why something is missing: `http://127.0.0.1:8080/proxy/recent` lists the
+  videos the last Library answer offered the Recent shelf and why some were skipped, and
+  `http://127.0.0.1:8080/proxy/names` lists the last comment-name lookups and their errors.
 
 ## A home feed of someone's own
 
