@@ -3,18 +3,24 @@
 An Android HTTP proxy that provides legacy YouTube Data API-style Atom feeds and
 redirects supported playback requests to YouTube's media servers. It is designed
 to run on-device, including older phones. Video data is streamed directly from
-YouTube; the app does not download or transcode video. This no longer relies on invidious/notpipe for playback so you do not need to worry about invidious side restrictions
+YouTube; the app does not download or transcode video. Playback comes from YouTube's own
+servers by default; Invidious instances are optional and only a fallback (see
+[How playback works](#how-playback-works)).
 
 ## Features
 
-- Innertube-backed search, channel profiles, uploads, playlists, related videos,
-  and comments.
+- Innertube-backed search (with the filter dialog of the 15.x-17.x apps), channel profiles,
+  uploads, playlists, related videos, and comments.
 - Playlist queues and playing the next video by itself, for the protobuf API.
 - YouTube Data API v3-backed popular feeds and optional upload metadata.
-- Playback redirects for supported progressive MP4 formats.
+- Playback: one 360p file straight from YouTube, 1080p video only, audio only, or 720p/1080p
+  with audio put together (muxed) on the phone; extra handling for Android below 6.0 (relayed links,
+  HLS for long videos). See [How playback works](#how-playback-works).
+- Signing in to a YouTube account (Google's own sign-in page in a WebView) for the account's
+  feeds, likes, subscriptions and posting comments, see [Signing in](#signing-in).
 - Support for YouTube Leanback (YouTube TV) 1.3.11, see below.
-- A second API for the 2015-2016 YouTube Android apps: the protobuf Innertube
-  API (`/youtubei/v1/...`), see below.
+- A second API for the YouTube Android apps from about version 10 to 17.x: the protobuf
+  Innertube API (`/youtubei/v1/...`), see below.
 - Local HTTP server on port `8080`, with an optional rooted-device redirect
   from port `80`.
 - English app interface.
@@ -108,8 +114,10 @@ upload.
 ## How playback works
 
 The proxy never downloads or transcodes a video. It answers the app's requests with the address
-of a stream and lets the phone read the stream from YouTube directly; the one exception is the
-720p muxer below, which stitches two streams together on the phone while the video plays.
+of a stream and lets the phone read the stream from YouTube directly. The exceptions are the
+muxer below, which stitches two streams together on the phone while the video plays, and the relayed
+links and HLS playlists used on old Android versions (see
+[Playback on older Android](#playback-on-older-android-below-60)).
 
 ```
  YouTube app                        this proxy (port 8080)                     YouTube / instance
@@ -122,7 +130,7 @@ of a stream and lets the phone read the stream from YouTube directly; the one ex
  GET  <stream link>  ◄────────────── or at this proxy for muxed qualities)           or at /get_video?video_id=...&q=720
  GET /get_video?video_id=...  ─────► VideoRedirectEndpoint
  (legacy 2012-2014 apps, Atom feeds)  └─ plain format: 302 redirect ───────────────► googlevideo.com (phone <-> Google)
-                                     └─ 720p: Mp4Mux serves one MP4 built from ───► video-only + audio streams,
+                                     └─ 720p/1080p: Mp4Mux serves one MP4 ───────► video-only + audio streams,
                                         two streams, with Range support              read with Range requests
 ```
 
@@ -132,11 +140,12 @@ newer) call `POST /youtubei/v1/player`. The legacy apps read an Atom entry from
 (`VideoInfoEndpoint`, `VideoRedirectEndpoint`).
 
 **2. The proxy gets YouTube's player answer** (`PlayerLookup`). It sends a player request
-as one of several clients (`ANDROID`, `IOS`, `MWEB`, `WEB_EMBEDDED_PLAYER`, `TVHTML5`; the
-experimental muxer tries `ANDROID_VR` first). A client the server refuses with HTTP 400 or 404 is left
-alone for 30 minutes. If an **Invidious instance** is set in the settings, the answer comes
+as one of several clients (`ANDROID`, `IOS`, `MWEB`, `WEB_EMBEDDED_PLAYER`, `TVHTML5`;
+`IOS_PRODUCER` is tried first for video and audio streams, and the muxer also tries older
+`ANDROID_VR` versions). A client the server refuses with HTTP 400 or 404 is left
+alone for 30 minutes. If an **Invidious instance** is enabled, the answer can come
 from `/api/v1/videos/ID?local=true` instead, and those links keep working past the first minute.
-Player answers are kept in a bounded in-memory cache and never written to disk.
+Player answers are kept in a bounded in-memory cache, not on disk.
 
 **3. Stream links are made playable.** Browser-style links carry a scrambled `n` parameter
 and sometimes a signature cipher. `NDecoder` solves both by running YouTube's player script in a
@@ -152,12 +161,14 @@ stop at the lock screen or in the background.
 **5. The phone plays the stream.**
 - *Plain formats* (360p with sound, video-only up to 1080p, audio only): the proxy answers with a
   `302` redirect to the `googlevideo.com` link, with `Cache-Control: no-store`, and the player reads it directly.
-- *720p and other muxed qualities*: YouTube gives these as separate video and audio streams, so
+- *720p, 1080p and other muxed qualities*: YouTube gives these as separate video and audio streams, so
   `/get_video?...&q=720` is answered by `Mp4Mux`. It reads the stream headers (`moov`, `sidx`) and fragment
   headers, builds the layout of one MP4 with both tracks interleaved, and serves it with an exact
   `Content-Length` and `Range` support, fetching the real bytes from YouTube as the player asks for them.
-  Plans are kept for an hour (the last eight videos). Videos of up to 480 fragments become a classic MP4;
-  longer ones a fragmented MP4, which needs a player that reads those.
+  Plans are kept for an hour (the last eight videos in memory, and on disk up to 24 MB). Videos of up to
+  3000 fragments become a classic MP4; longer ones a fragmented MP4, which needs a player that reads
+  those (Android 6 and newer). Videos over 22 minutes are not muxed for the protobuf apps: they get the
+  direct 360p file (below Android 6.0, an HLS playlist when one is available).
 
 **6. The first-minute limit.** Without a proof-of-origin token YouTube serves most adaptive
 links only for about the first minute and then answers HTTP 403. Before muxing, the proxy probes the
@@ -166,9 +177,10 @@ plays in 360p instead of stopping. Two ways around the limit: set an Invidious i
 phone mint a token (`PoTokenMinter`, Android 6 and newer; see
 [The proof-of-origin token](#the-proof-of-origin-token)).
 
-**Fallback order for a video above 360p:** Invidious instance (if set) → YouTube's own streams with a token
-(if the phone can mint one) → YouTube's own streams from the clients above (checked for a complete file) → the 360p
-file with sound. If muxing fails at any point, the 360p stream is used.
+**Fallback order for a video above 360p:** YouTube's own streams (with a proof-of-origin token where the
+phone can mint one, checked for a complete file) → enabled Invidious instances → the 360p file with
+sound. The option *Play from YouTube's own servers* is on by default; with it off, enabled instances come
+first. If muxing fails at any point, the 360p stream is used.
 
 ### Playback on older Android (below 6.0)
 
@@ -203,9 +215,7 @@ changes (source v98 to v110) were built from logs of Android 4.4 phones; the cha
   playing, no muxed file or background sound is prepared for another video, and the timer that cleared every
   cache every 7 seconds is gone (the Clear cache button stays).
 
-Logs: `adb logcat -s VideoRedirect Mp4Mux Hls`.
-
-Useful when something does not play: `adb logcat -s Mp4Mux VideoRedirect`.
+Useful when something does not play: `adb logcat -s Mp4Mux VideoRedirect Hls`.
 
 ## Video search
 
@@ -270,42 +280,45 @@ so clients do not need to load every profile; profiles
 (`/feeds/api/users/ID`, also `/feeds/api/channels/ID`) are cached for an hour.
 Activity entries show the channel name, not its ID.
 
-The **Playback format** setting controls all video redirect endpoints and takes
-effect on the next video. It defaults to 360p video with audio; the other
-options redirect to the best H.264 video-only stream up to 1080p, or to the
-highest-bitrate AAC audio stream of the original audio track. When the selected
-format is unavailable, the 360p stream is used.
+The **Playback format** setting (Settings, Playback) controls all video redirect endpoints and takes
+effect on the next video. It defaults to *360p video with audio*. The other options are *1080p video only*
+(the best H.264 video-only stream), *Audio only* (the highest-bitrate AAC stream of the original audio
+track), *720p video with audio* and *1080p video with audio when the video has it* (both muxed on the phone,
+below), and *Select in app* (every quality in the app's own quality menu; available while an Invidious instance
+is enabled or the phone mints a proof-of-origin token). When the selected format is unavailable, the 360p
+stream is used.
 
-**Experimental: 720p with audio.** YouTube offers 720p only as separate video and
-audio streams. In this mode the proxy muxes the 720p H.264 video-only stream and
+**720p and 1080p with audio (muxed).** YouTube offers these only as separate video and
+audio streams. In these modes the proxy muxes the H.264 video-only stream and
 the AAC audio stream on the phone while the video plays, without transcoding.
 Both streams are fragmented MP4: as in the DASH manifest Invidious builds from
 the player's `adaptiveFormats`, the `initRange` and `indexRange` fields give the
-stream header (`moov`) and its fragment index (`sidx`). For videos with up to 480
-fragments (roughly 30 minutes), the proxy first reads every fragment header
-(about 2 KB each, in parallel) and writes a classic MP4: one `moov` with complete
+stream header (`moov`) and its fragment index (`sidx`). For videos with up to 3000
+fragments, the proxy first reads every fragment header
+(about 2 KB each, 12 at a time) and writes a classic MP4: one `moov` with complete
 sample tables (`stts`, `ctts`, `stss`, `stsc`, `stsz`, `stco`) followed by the
 raw samples of both tracks, interleaved every half second like YouTube's own
 progressive MP4s (Samsung's Android 4.x player cannot buffer files with
 5-10 second chunks). This plays on any Android version that
-can decode 720p H.264 and seeks by index. Longer videos are sent as fragmented
+can decode the video and seeks by index. Longer videos are sent as fragmented
 MP4 (both headers merged into one file with two tracks, fragments in time order
 with rewritten track and sequence numbers), which needs a player with fragmented
 MP4 support. The file size is known up front, so the response has an exact
 `Content-Length` and supports `Range` requests; a few chunks are downloaded
 ahead. If muxing fails, the 360p stream is used.
 
-Limitation: without a PO token (generated by YouTube's BotGuard script in a
-browser, which this app cannot run), YouTube serves most adaptive stream URLs
-only for about the first minute and answers HTTP 403 beyond that. Before muxing,
-the proxy therefore checks that the end of both streams is reachable, trying
+Limitation: without a PO token, YouTube serves most adaptive stream URLs
+only for about the first minute and answers HTTP 403 beyond that. On Android 6 and newer the phone can
+mint a token itself (see [The proof-of-origin token](#the-proof-of-origin-token)); otherwise, or when that
+fails, an Invidious instance is the other way around the limit. Before muxing,
+the proxy checks that the end of both streams is reachable, trying
 several clients (older ANDROID_VR versions sometimes get complete files, but
 YouTube often answers them with a bot check). When no client gets complete
 streams, the video plays in 360p instead of stopping after a minute. Diagnostics are logged under
 the `Mp4Mux` tag (`adb logcat -s Mp4Mux VideoRedirect`). Redirects use `302` with
 `Cache-Control: no-store` so players do not reuse a previous format's stream. Player responses
 are kept in a bounded in-memory cache and cleared when the app task is removed
-or the proxy service stops; they are not written to disk.
+or the proxy service stops; they are not written to disk (muxing plans are, see above).
 
 Work that does not belong on the answer path is kept off it: the request log of the crash
 reporter and the disk copies of the protobuf answers are written by background threads (logging
@@ -322,7 +335,7 @@ HTTPS connections are kept alive and responses are gzip-compressed. All dates
 are written as UTC timestamps with milliseconds (`2024-05-01T15:00:00.000Z`),
 the form legacy clients parse.
 
-## Protobuf Innertube API (2015-2016 YouTube apps)
+## Protobuf Innertube API (YouTube apps 10 to 17.x)
 
 YouTube apps from about version 10 onwards no longer use the GData feeds; they
 send protobuf requests to `/youtubei/v1/...`. The proxy answers these on the same
@@ -332,11 +345,11 @@ port, with the same data as the GData feeds:
 | --- | --- |
 | `POST /youtubei/v1/browse` `FEwhat_to_watch` | Home. Apps from version 12 get one Home tab and navigate with the bottom bar (below); version 11 gets Home, Trending and Account tabs above the feed, older apps Home and Music. |
 | `browse` `FEtrending`, `FEexplore`, `FEmusic` | The popular chart and the region's music chart. `FEexplore` is the same chart for 15.33, whose bottom bar has Explore where the older apps have Trending. |
-| `browse` `FEsubscriptions`, `FElibrary`, `FEaccount` | The pages behind the bottom bar's other items: links to the feeds this proxy serves, since signing in is not supported. |
+| `browse` `FEsubscriptions`, `FElibrary`, `FEaccount`, `FEhistory` | The pages behind the bottom bar's other items. Signed in, they show the account's own subscriptions, library, history and playlists; signed out, links to the feeds this proxy serves. |
 | `browse` `UC...` (or `@handle`) | Channel header (avatar, banner, subscribers), latest uploads, Videos, Community (apps from version 11) and Playlists tabs. |
 | `browse` `VL...` | Playlist header and up to 100 videos. |
 | `POST /youtubei/v1/next` | Watch page: title, views, date, likes, description, channel with avatar and subscribers, related videos, the queue of the playlist the video is played from and what to play when it ends. |
-| `POST /youtubei/v1/player` | Video details and the 360p MP4 stream (direct googlevideo.com URL). With the experimental 720p mode, the stream muxed by the proxy is added as itag 22. |
+| `POST /youtubei/v1/player` | Video details and the streams for the chosen playback format: the 360p MP4 (direct googlevideo.com URL), plus, depending on the setting, the stream muxed by the proxy (itag 22 for 720p) or every quality there is, and always the audio-only stream. See [How playback works](#how-playback-works). |
 | `POST /youtubei/v1/search` | 20 results per page, with the channels and playlists YouTube found first; `SearchRequestParams.index` selects a page and a continuation token the next one. |
 | `POST /youtubei/v1/guide`, `navigation/resolve_url` | Side menu; links to videos, channels, handles, playlists and searches. Apps from version 12 also get the bottom bar from the guide answer. |
 | `GET /api/timedtext` | Subtitles: `type=list&v=ID` is the list of tracks, `v=ID&lang=xx` one track as the plain transcript XML. |
@@ -395,7 +408,8 @@ a scratch copy and merge the output into the checked-in Java, preserving its han
 edits; do not overwrite generated Java directly.
 
 Answers are cached for 10 minutes (watch pages) to an hour (home and charts).
-Subscribing and rating are not supported.
+Liking, subscribing and posting comments work when signed in (see [Signing in](#signing-in)); without
+an account they are not available.
 
 #### YouTube 15.33.34
 
@@ -497,50 +511,28 @@ install can fail; the proxy then logs the failure and serves plain HTTP only.
 
 ## Configuration
 
-The app itself has one screen: the switch that runs the proxy, and **Settings**. Settings opens
-a list of categories - Playback, Watch page, Data, Storage - and each of them is a page of its
-own, with its options and a line under each saying what it does. Settings are written to `files/config.json`, so they can also be pushed with
+The app's main screen has the switch that runs the proxy and **Settings**. Settings
+opens a list of categories - Playback, Watch page, Data, Layout, Mod Menu, Blocked, Storage - and each of
+them is a page of its own, with its options and a line under each saying what it does. Settings are written to `files/config.json`, so they can also be pushed with
 `adb push config.json /data/data/net.truehosting.ytproxy/files/config.json`.
 
-**Invidious instance** in the app is optional; with one set, playback comes from it. The proxy
-asks the instance for `/api/v1/videos/{id}?local=true`, which answers with links the instance
-serves itself. YouTube rarely offers itag 22 (720p in one file) any more, so 720p is muxed here
-from the instance's 720p H.264 stream and its AAC audio, the same way the experimental 720p mode
-does - but the instance's links keep working past the first minute, which YouTube's own adaptive
-links do not without a PO token. The single file the instance does have (usually 360p) is the
-fallback and is what the app gets as the small format. The answer is used for both the video
-redirects and the protobuf player answer, and is kept for ten minutes. Leave the field empty to
-use YouTube directly, as before. Public instances often refuse requests from outside their own
-network, so an instance of your own is the reliable choice.
+**Invidious instances** are optional. By default the streams come from YouTube's own servers
+(*Play from YouTube's own servers*, on); enabled instances are then only a fallback, and with the option off
+they come first. Two kinds can be enabled in Settings, Playback: *Use third-party Invidious instances* (Android
+below 6.0 only; a JSON list, off by default) and *Use a self-hosted instance* (an address of your own, off by
+default; *Reset instance* clears it). The proxy asks an instance for `/api/v1/videos/{id}?local=true`, which
+answers with links the instance serves itself. 720p is muxed here from the instance's 720p H.264 stream and
+its AAC audio, the same way as from YouTube's own streams, and the instance's links keep working past the
+first minute. The single file the instance does have (usually 360p) is the fallback and is what the app
+gets as the small format. The answer is used for both the video redirects and the protobuf player answer,
+and is kept for ten minutes. Public instances often refuse requests from outside their own network, so an
+instance of your own is the reliable choice.
 
-**SABR** is a playback format of its own, for the apps from version 11. It is how YouTube's own
-apps fetch media today: instead of a link to a file, the server is asked over `POST` which
-streams are wanted and from which moment, and answers with a stream of parts (UMP) carrying the
-pieces of a fragmented MP4. The proxy speaks that protocol itself (`SabrClient`, following
-yt2009's `yt2009sabr.js` and the UMP reader it is based on), writes both streams to this phone
-and hands the app one file put together out of them by the muxer this proxy already had. The
-request is made as an iPhone, because that is the client the server still serves without a
-proof-of-origin token; the settings of the stream (`videoPlaybackUstreamerConfig`) and the
-address (`serverAbrStreamingUrl`) come from that client's player answer, and every answer says
-where its pieces belong, so a piece that is sent twice is written once. Every quality the video
-has is offered, each one a link of its own (`?sabr=1&q=720`).
-
-It reads the video before playback starts - a few seconds for a three-minute one - and it runs
-into the same wall as the direct links: **without a proof-of-origin token the server serves only
-the first minute** of a longer video, which is what the token below is for. It says so itself, in the policy message of its answer
-(`60000` ms), and asking again from a later moment, with the cookie of the previous answer, or
-with a fresh player answer, brings nothing; the other clients (`ANDROID_VR`, `TVHTML5`) are
-refused the player answer altogether. A video that cannot be read in full therefore falls back
-to the plain link, which is also why an Invidious instance remains the way to play a whole video
-above 360p.
-
-The **Playback format** setting gains **Select in app** while an Invidious instance is entered
-**or** the phone mints a proof-of-origin token (Android 6 and newer), because both are ways to
-read a stream above 360p to its end; with a token the qualities come from YouTube's own answer
-and the quality chosen in the app is muxed out of YouTube's own streams, with no instance in
-between. It: the player
-answer then lists every quality the instance has (360p straight from YouTube, the higher ones
-muxed by this proxy), so the choice is made in the app's own quality menu. A link this proxy
+**Select in app** (a *Playback format* option) is available while an Invidious instance is enabled
+**or** the phone mints a proof-of-origin token (Android 6 and newer), because both are ways to read a stream
+above 360p to its end. The player answer then lists every quality there is (360p straight from YouTube, the
+higher ones muxed by this proxy out of the instance's or YouTube's own streams), so the choice is made in the
+app's own quality menu. A link this proxy
 writes carries the quality in `?q=720`; the legacy clients can ask with `fmt=22` instead. The
 itags and quality names are YouTube's own for each height (17, 36, 18, 59, 22, 37). The formats
 are listed from 144p upwards and carry the sort key (field 31) the apps order them by: they sort
@@ -679,6 +671,26 @@ and counts may legitimately be empty or zero.
 Do not put personal API keys, signing keys, or other secrets into source files
 or commit them to GitHub.
 
+## Signing in
+
+Settings, Data has a **Sign in to YouTube** button (`LoginActivity`). It opens Google's own sign-in page in a WebView, the way
+a browser does; no password passes through the app. Once the sign-in has finished, `YouTubeAuth` takes over the
+session cookies that youtube.com leaves behind and keeps them in the app's private preferences (not in
+`config.json`, so they do not end up in a crash report or a copied config). Requests to YouTube are then signed
+like youtube.com signs its own: the cookies plus an `Authorization: SAPISIDHASH` header.
+
+Signed in, the proxy serves the account's own feeds (home recommendations, subscriptions, history, Watch
+later, library and playlists), makes the calls the apps send for **liking**, **subscribing** and **posting
+comments and replies** (`AccountActions`), and shows the channel's own page with the edit buttons in the 16.x
+and 17.x apps. The apps send a stand-in token of the proxy's own, never a real one.
+**Settings, Data** can export the sign-in data and the settings to one file and import them again
+(`DataExport`); the file holds the login cookies, so keep it private. Signed out, the proxy builds the home
+feed from what this phone searched for (next section).
+
+Also kept on the phone only: **Blocked** (Settings, Blocked) lists the videos and channels you chose not to
+see ("Not interested", "Don't recommend channel", "Block channel"), and feeds, search and Up next are filtered
+as they are read (`BlockList`).
+
 ## A home feed of someone's own
 
 The apps of today fill their home screen from the account that is signed in. There is no account
@@ -703,7 +715,7 @@ the script run so the program registers itself under that name, its snapshot han
 one identifier. Two are used, as the protocol wants: one bound to the **visitor** of this session, which goes
 into the player request as `serviceIntegrityDimensions.poToken`, travels on every stream link as
 `pot=`, and makes the requests carry that same visitor id in `X-Goog-Visitor-Id`; and one bound
-to the **video**, which goes into the media request of SABR. With a token in hand the
+to the **video**. With a token in hand the
 browser-like clients are tried first for the muxer, because a token belongs to a browser session
 and it is their links it opens.
 Tokens are kept for six hours. **Mint a proof-of-origin token** in the settings turns it off, and
@@ -728,8 +740,11 @@ turn every read into a string twice the size of the answer.
 - `app/src/main/assets/` — default configuration and XML feed templates.
 - `app/src/main/proto/` — protobuf messages of the Innertube API.
 - `app/src/main/java/com/viitube/proxy/proto/` — Java code generated from them.
-- `tools/protoc_java.py` — the generator.
+- `tools/protoc_java.py` — the generator; the other scripts in `tools/` are analysis and patch helpers
+  (`tools/build_nogradle.sh` builds without Gradle).
 - `gradle/wrapper/` — pinned Gradle Wrapper.
+- `CHANGELOG.md` and `HANDOFF.md` — what changed in each version and what is known about the current state;
+  many entries are marked *built, not device-tested*.
 
 # To do (may not be updated so it may be done):
 - Add YouTube Gaming support
@@ -739,4 +754,4 @@ I am considering not using AI to continue this project
 
 ## License
 
-This project is licensed under the MIT License - see the LICENSE.MD file for details.
+This project is licensed under the MIT License - see the LICENCE.MD file for details.
