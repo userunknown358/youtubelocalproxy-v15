@@ -823,6 +823,10 @@ turn every read into a string twice the size of the answer.
 
 I am considering not using AI to continue this project
 
+## Developing by hand
+
+See [DEVELOPING.md](DEVELOPING.md): how features reach the app, how to find what it accepts, and how to test and debug.
+
 ## License
 
 This project is licensed under the MIT License - see the LICENCE.MD file for details.
