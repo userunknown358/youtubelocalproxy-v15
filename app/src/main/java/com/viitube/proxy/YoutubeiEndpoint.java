@@ -186,6 +186,7 @@ public class YoutubeiEndpoint implements Endpoint {
             // A /youtubei/v1 endpoint this proxy does not serve (liking, subscribing, uploading).
             // An empty message leaves that part of the screen empty; a 404 or a 400 shows an error.
             String path = session.getUri().substring(session.getUri().indexOf("/v1/") + 4);
+            if (path.equals("account/get_setting")) return protobuf(aboutSettings());
             // The apps drop a zero-length answer without calling back (the like button would never
             // turn on), so these get a message with one field the app does not know and skips.
             byte[] action = AccountActions.answer(path, body, config, context);
@@ -563,6 +564,51 @@ public class YoutubeiEndpoint implements Endpoint {
         writer.writeInt32(3, height);
         return writer.toByteArray();
     }
+    private static byte[] aboutSettings() {
+    ProtoWriter category = new ProtoWriter();
+
+    // normal row
+    category.writeBytes(3, row("Proxy Continued by", "userunknown358"));
+    // row that opens a popup
+    category.writeBytes(3, popupRow("Project information", "Made by userunknown358, this project brings accuracy to modern YouTube clients",
+            "Insert title here... XD", "Served by the proxy, currently vibecoded slop, may be modified by hand at some point. If you are seeing this on a PLE tweak keep in mind that this is an unofficial addon, not made by me"));
+
+    category.writeInt32(4, 10009); // About category
+    byte[] wrapped = bytesField(66930374, category.toByteArray());
+    ProtoWriter out = new ProtoWriter();
+    out.writeBytes(6, wrapped);
+    out.writeBytes(7, wrapped);
+    return out.toByteArray();
+}
+
+private static byte[] row(String title, String summary) {
+    ProtoWriter r = new ProtoWriter();
+    r.writeBytes(1, text(title));
+    if (summary != null) r.writeBytes(3, text(summary));
+    return bytesField(76886494, r.toByteArray());
+}
+
+private static byte[] popupRow(String title, String summary,
+                               String popupTitle, String message) {
+    ProtoWriter dialog = new ProtoWriter();
+    dialog.writeBytes(1, text(popupTitle));
+    dialog.writeBytes(3, text("OK"));
+    dialog.writeBytes(8, text(message));
+    byte[] command = bytesField(79289575,
+            bytesField(1, bytesField(64099105, dialog.toByteArray())));
+
+    ProtoWriter r = new ProtoWriter();
+    r.writeBytes(1, text(title));
+    if (summary != null) r.writeBytes(3, text(summary));
+    r.writeBytes(4, command);
+    return bytesField(76886494, r.toByteArray());
+}
+
+private static byte[] text(String s) {
+    ProtoWriter run = new ProtoWriter();
+    run.writeString(1, s);
+    return bytesField(1, run.toByteArray());
+}
 
     /** One length-delimited field: tag (field, wire 2), length, value. */
     static byte[] bytesField(int field, byte[] value) {
