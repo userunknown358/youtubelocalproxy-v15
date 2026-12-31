@@ -830,3 +830,6 @@ See [DEVELOPING.md](DEVELOPING.md): how features reach the app, how to find what
 ## License
 
 This project is licensed under the MIT License - see the LICENCE.MD file for details.
+
+## Usage
+You are free to reuse the project to add features, use it in your own innertube backend, or use it as a Cydia/PLE/Any other tweak. 
