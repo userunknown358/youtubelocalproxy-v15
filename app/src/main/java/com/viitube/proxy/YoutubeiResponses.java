@@ -1101,8 +1101,21 @@ final class YoutubeiResponses {
     /** 16.01+ with the setting on (default). */
     static boolean shortsShelfEnabled() {
         Config config = Config.peek();
+        // A date before Shorts existed: there are none to fetch.
+        if (DateFilter.active() && DateFilter.cutoff() < 1600000000000L) return false;
         return AppVersion.current().hasShortsPivot()
                 && (config == null || config.getBool("shorts_shelf", true));
+    }
+
+    /** The token for Home's next page, set around a call to home() while the date filter is on. */
+    static final ThreadLocal<String> HOME_NEXT = new ThreadLocal<String>();
+
+    /** More of Home: cards as on the first page, and the token for the page after. */
+    static byte[] homeContinuation(List<InnertubeEndpoint.Video> videos, boolean feedCards,
+                                   java.util.Map<String, String> avatars, long now, String token) {
+        return new VideoListProto.Root().setContinuation(new VideoListProto.Root.ContinuationContents()
+                .addSectionListContinuation(sectionList(videoSections(videos, now, feedCards, avatars),
+                        token))).toByteArray();
     }
 
     /** The Home feed: the first video, the Shorts shelf, then the rest. */
@@ -1249,14 +1262,15 @@ final class YoutubeiResponses {
                             withShortsShelf(videoSections(home.subList(0, Math.min(1, home.size())),
                                     now, feedCards, avatars),
                                     videoSections(home.subList(Math.min(1, home.size()), home.size()),
-                                            now, feedCards, avatars)));
+                                            now, feedCards, avatars)), HOME_NEXT.get());
             if (AppVersion.current().atLeast(15, 33)) {
                 addChipRow(homeTab, homeChipCloud());
             }
             tabs.addTab(homeTab);
             return finishBrowse(root, tabs, null);
         }
-        tabs.addTab(tab("FEwhat_to_watch", "Home", selectedTab == null || !v11Tabs, v11Tabs ? 65 : 0, videoSections(home, now)));
+        tabs.addTab(tab("FEwhat_to_watch", "Home", selectedTab == null || !v11Tabs, v11Tabs ? 65 : 0,
+                videoSections(home, now), HOME_NEXT.get()));
         if (!v11Tabs) {
             tabs.addTab(tab("FEmusic", "Music", false, 0, videoSections(second, now)));
             return finishBrowse(root, tabs, textHeader("What to watch"));
@@ -4981,8 +4995,10 @@ final class YoutubeiResponses {
         // One token for the whole list: the comments when they are switched on - whether the
         // first ones made it into this answer or not - and more related videos otherwise. From
         // 12 on the comments carry their own token (in their section, for the sort menu).
+        // With the date filter on, the comments that have their own token (12 on) leave the
+        // list's token to the related videos, which go on loading.
         String listToken = commentsToken == null || commentsToken.isEmpty()
-                ? relatedToken : sortable ? "" : commentsToken;
+                ? relatedToken : sortable ? (DateFilter.active() ? relatedToken : "") : commentsToken;
         if (listToken != null && !listToken.isEmpty()) {
             results.addContinuation(nextContinuations(listToken));
         }

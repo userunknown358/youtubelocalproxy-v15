@@ -49,6 +49,43 @@ public class MainActivity extends Activity {
         }
     }
 
+        /** Zips the dump folder into Downloads: Android/data is closed to file managers on new Android. */
+    private void saveDumps() {
+        java.io.File dir = new java.io.File(getExternalFilesDir(null), "dump");
+        java.io.File[] files = dir.listFiles();
+        if (files == null || files.length == 0) {
+            Toast.makeText(this, "No dumps yet", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            Toast.makeText(this, "Dumps are in " + dir.getAbsolutePath(), Toast.LENGTH_LONG).show();
+            return;
+        }
+        String name = "proxy-dumps-" + System.currentTimeMillis() + ".zip";
+        android.content.ContentValues values = new android.content.ContentValues();
+        values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
+        values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/zip");
+        try {
+            android.net.Uri uri = getContentResolver().insert(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) throw new java.io.IOException("Downloads is not available");
+            try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(
+                    getContentResolver().openOutputStream(uri))) {
+                byte[] buffer = new byte[8192];
+                for (java.io.File file : files) {
+                    try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
+                        zip.putNextEntry(new java.util.zip.ZipEntry(file.getName()));
+                        for (int n; (n = in.read(buffer)) > 0; ) zip.write(buffer, 0, n);
+                        zip.closeEntry();
+                    }
+                }
+            }
+            Toast.makeText(this, "Saved Downloads/" + name, Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not save dumps: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -83,6 +120,29 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, (int) (64 * density));
         gpmSize.topMargin = (int) (12 * density);
         layout.addView(gpmSwitch, gpmSize);
+
+        final ToggleButton dumpSwitch = new ToggleButton(this);
+        dumpSwitch.setTextOn("Protobuf dump ON");
+        dumpSwitch.setTextOff("Protobuf dump OFF");
+        dumpSwitch.setChecked(config.getBool("dump_protobufs", false));
+        LinearLayout.LayoutParams dumpSize = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, (int) (64 * density));
+        dumpSize.topMargin = (int) (12 * density);
+        layout.addView(dumpSwitch, dumpSize);
+        dumpSwitch.setOnCheckedChangeListener((button, enabled) -> {
+            config.setBool("dump_protobufs", enabled);
+            try {
+                config.save();
+            } catch (java.io.IOException e) {
+                Toast.makeText(this, "Could not save the dump setting", Toast.LENGTH_LONG).show();
+            }
+        });
+
+        Button saveDumps = new Button(this);
+        saveDumps.setText("Save dumps to Downloads");
+        saveDumps.setOnClickListener(view -> saveDumps());
+        layout.addView(saveDumps, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         Button settings = new Button(this);
         settings.setText("Settings");

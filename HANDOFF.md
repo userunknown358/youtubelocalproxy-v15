@@ -1,3 +1,42 @@
+## Source v140: comments missing/moving with the date filter (`YoutubeLocalProxy-v185.apk`, built, NOT device-tested)
+
+- "Newest" re-sorted the whole list on every page while pages are cut by position: now only newly arrived comments are sorted.
+- A page that found only too-new comments ended the list: it now reads up to 25 s, and keeps a continuation at the same offset if still empty. Reply pages skip empty pages (10 s).
+- Comment answer cache key includes the cutoff.
+- Open: comment dates are coarse ("N years ago"), so those within half a unit of the cutoff can be wrongly hidden or shown. Videos with very many newer comments take long to reach the date under Newest.
+- versionCode 185 / 0.5.177.
+
+## Source v139: search predictions follow the date (`YoutubeLocalProxy-v184.apk`, built, NOT device-tested)
+
+- `/complete/search` with the date filter on answers titles from `DateFilter.around(query, 5)` instead of today's search. Apps that ask Google for predictions directly are not affected (not checked which do).
+- versionCode 184 / 0.5.176.
+
+## Source v138: date filter faster (`YoutubeLocalProxy-v183.apk`, built, NOT device-tested, timings NOT measured)
+
+- Home on app 12+ no longer reads the subscriptions feed (up to 40 channels) with the filter on. Home seeds use the unfiltered subscription list (no join-date lookups).
+- 12 date lookups at once (was 6), 8 s limit (was 25 s), answers cached on disk. A lookup that misses the limit leaves the label's estimate.
+- Home searches 3 seeds at once; Home, watch and search find the next batch ahead. Watch page opens with 3+ of YouTube's own related without searching.
+- No Shorts shelf fetch when the date is before Sept 2020.
+- versionCode 183 / 0.5.175.
+
+## Source v137: date filter loads 5 at a time (`YoutubeLocalProxy-v182.apk`, built, NOT device-tested)
+
+- Date filter on: Home, Search and the list under a video answer `DateFilter.BATCH` (5) videos and load more on scroll. Dates are checked 8 at a time, only as needed.
+- Home now has continuations (token kind `h`, `datedHome`/`homePage`), and is not cached while the filter is on.
+- Watch, app 12+: the list token goes to related videos even with comments on (comments have their own). Older apps with comments on: the one token stays with comments, so related stops at 5.
+- NOT verified: that each app version requests Home/related continuations with only 5 items.
+- versionCode 182 / 0.5.174. Signed with the repo's debug.keystore.
+
+## Source v136: date filter keeps looking, personalised Home (`YoutubeLocalProxy-v181.apk`, built, NOT device-tested)
+
+- `DateFilter.around(query, need)`: a growing, append-only pool per query. Searches `before:` the day after the cutoff, then year/month wording, then half-year `after:/before:` windows back to 2005; reads further only when a page needs it (15 s per request). Results are still date-checked.
+- Search: pages come from that pool.
+- Watch (new and old apps): `DateFilter.related` = YouTube's own related that pass the filter, then more from the video's title, channel and first title words. Continuations carry on from the same list.
+- Home: `DateFilter.home` = recommendations that pass, then videos found for searches, watched titles/channels (`TasteProfile.rememberWatched`), account history, subscriptions and current recommendations; 60 videos. General seeds only if that gives under 20. Home has no endless scroll.
+- Not changed: Trending/Explore (general), Home category chips (filtered only).
+- NOT verified against live YouTube: that Innertube search honours `before:`/`after:` (the other searches and the date check apply either way).
+- versionCode 181 / 0.5.173. Built by hand as in v117.
+
 ## Source v131: minimum date 2006-01-01 (`YoutubeLocalProxy-v176.apk`, built, NOT device-tested)
 
 - With the date filter on and the set date before January 1st 2006 (`DateFilter.MINIMUM_MS` = 1136073600000, UTC), `ProxyServer.serve` answers EVERY request with HTTP 400 ("400: date filter date is before January 1st 2006") before routing, so all pages and the signed-in channel's page fail (nothing is exempt, not even own-channel or settings-less endpoints). Saving such a date in Settings > Date filter is allowed but shows a warning toast; the field label and hint say 2006-01-01 or later. Switching the filter off or setting a date from 2006-01-01 on restores normal service (the check reads the config on each request).

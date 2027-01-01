@@ -1,3 +1,29 @@
+## Source v135: "Proxy Continued by" opens GitHub (`YoutubeLocalProxy-v180.apk`, built, NOT device-tested; signed with a NEW debug.keystore)
+
+- The About row now carries a `urlEndpoint` (command field 4) for https://github.com/userunknown358.
+- versionCode 180 / 0.5.172.
+
+## Source v134: proof-of-origin token below Android 6 (NOT device-tested)
+
+- `PoTokenMinter` no longer requires Android 6. Older releases load the new `assets/po_token_legacy.html` (ES5, polyfills, HTTP through `HttpClient`, `prompt()` bridge). Android 6+ still loads `po_token.html` through the same bridge as before.
+- Settings checkbox is enabled on every version.
+- Below Android 6: 10 s wait per call, 10 minute pause after a failure.
+- `NDecoder` is unchanged (still Android 6).
+- versionCode 179 / 0.5.171.
+
+## Source v133: About category id fixed (`YoutubeLocalProxy-v178.apk`, built, NOT device-tested)
+
+- The About page was empty on 15.33.34 even though the rows were well formed. `AboutPrefsFragment` asks `SettingsActivity.a(10009)` for its category; that compares `bfgp.a(wireValue)` with 10009, and `bfgp.a` maps wire N to N+1 (read from the dex: 10008 -> 10009, 10009 -> 10010). The proxy sent 10009 on the wire, so the client looked for a different category and found nothing.
+- Fix: `aboutSettings()` writes 10008. Rows unchanged (`bffh` = bfen field 76886494: title 1, summary 3, command 4; the popup is a `confirmDialogEndpoint`, which `apzu` runs through the command executor).
+- 17.03.38 not read: its `bfgp` may differ.
+- versionCode 178 / 0.5.170. Built by hand as in v117, signed with `debug.keystore` from YoutubeLocalProxy-source-v116.zip.
+
+## Source v132: "About the proxy" main-list entry removed (`YoutubeLocalProxy-v177.apk`, built, NOT device-tested)
+
+- Tapping the main Settings list entry "About the proxy" (server entry 173548507) closed Settings. Read from 15.33.34: `SettingsActivity`'s tap handler (key `subscription_product_setting_key`) copies the entry's command into a `navigation_endpoint` extra and starts the main activity, so Settings always closes for this entry type (log 31_12-01-53-59_668: `WatchWhileActivity` LAUNCH_SINGLE_TASK from `SettingsActivity`). 17.03.38 was not read, only the log.
+- Fix: `aboutProxyEntry()` and its `out.writeBytes(6, ...)` are gone; the About category (10009, rows "Proxy Continued by" and the "Project information" popup) in `aboutSettings()` is the only About entry. Nothing else changed.
+- versionCode 177 / 0.5.169. Built by hand as in v117 and signed with the project's `debug.keystore` (from YoutubeLocalProxy-source-v116.zip), so it installs over earlier builds.
+
 ## Source v131: minimum date 2006-01-01 (`YoutubeLocalProxy-v176.apk`, built, NOT device-tested)
 
 - With the date filter on and the set date before January 1st 2006 (`DateFilter.MINIMUM_MS` = 1136073600000, UTC), `ProxyServer.serve` answers EVERY request with HTTP 400 ("400: date filter date is before January 1st 2006") before routing, so all pages and the signed-in channel's page fail (nothing is exempt, not even own-channel or settings-less endpoints). Saving such a date in Settings > Date filter is allowed but shows a warning toast; the field label and hint say 2006-01-01 or later. Switching the filter off or setting a date from 2006-01-01 on restores normal service (the check reads the config on each request).

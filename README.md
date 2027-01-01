@@ -174,7 +174,7 @@ stop at the lock screen or in the background.
 links only for about the first minute and then answers HTTP 403. Before muxing, the proxy probes the
 last kilobyte of each stream (`endReachable`). If no client gets complete streams, the video
 plays in 360p instead of stopping. Two ways around the limit: set an Invidious instance, or let the
-phone mint a token (`PoTokenMinter`, Android 6 and newer; see
+phone mint a token (`PoTokenMinter`, experimental below Android 6; see
 [The proof-of-origin token](#the-proof-of-origin-token)).
 
 **Fallback order for a video above 360p:** YouTube's own streams (with a proof-of-origin token where the
@@ -308,8 +308,8 @@ MP4 support. The file size is known up front, so the response has an exact
 ahead. If muxing fails, the 360p stream is used.
 
 Limitation: without a PO token, YouTube serves most adaptive stream URLs
-only for about the first minute and answers HTTP 403 beyond that. On Android 6 and newer the phone can
-mint a token itself (see [The proof-of-origin token](#the-proof-of-origin-token)); otherwise, or when that
+only for about the first minute and answers HTTP 403 beyond that. The phone itself can
+mint a token (see [The proof-of-origin token](#the-proof-of-origin-token)); otherwise, or when that
 fails, an Invidious instance is the other way around the limit. Before muxing,
 the proxy checks that the end of both streams is reachable, trying
 several clients (older ANDROID_VR versions sometimes get complete files, but
@@ -529,7 +529,7 @@ and is kept for ten minutes. Public instances often refuse requests from outside
 instance of your own is the reliable choice.
 
 **Select in app** (a *Playback format* option) is available while an Invidious instance is enabled
-**or** the phone mints a proof-of-origin token (Android 6 and newer), because both are ways to read a stream
+**or** the phone mints a proof-of-origin token (experimental below Android 6), because both are ways to read a stream
 above 360p to its end. The player answer then lists every quality there is (360p straight from YouTube, the
 higher ones muxed by this proxy out of the instance's or YouTube's own streams), so the choice is made in the
 app's own quality menu. A link this proxy
@@ -776,7 +776,7 @@ with every new search. **Clear cache** forgets it and the feed goes back to the 
 
 YouTube serves the first minute of a video to a client it cannot place, and the whole of it to
 one that proves itself. The proof is made by a program of YouTube's own that only runs in a
-browser, so from **Android 6** on the proxy runs it in a hidden WebView: `PoTokenMinter` loads
+browser, so the proxy runs it in a hidden WebView. On Android 6 and newer `PoTokenMinter` loads
 `assets/po_token.html` with `www.youtube.com` as its address, so the page's requests are
 same-origin, and the page then does what the published protocol says - `POST /api/jnn/v1/Create`
 with the request key, a challenge that comes back as one scrambled string (every byte moved
@@ -790,7 +790,14 @@ to the **video**. With a token in hand the
 browser-like clients are tried first for the muxer, because a token belongs to a browser session
 and it is their links it opens.
 Tokens are kept for six hours. **Mint a proof-of-origin token** in the settings turns it off, and
-it is off by itself on anything older than Android 6, whose browser cannot run the program.
+it is on by default.
+
+Below Android 6 (experimental, not device-tested) `assets/po_token_legacy.html` is loaded instead:
+ES5 with small stand-ins for `Promise`, `TextEncoder`, `Function.bind` and typed arrays, the two
+requests made by `HttpClient` (Conscrypt TLS) and the page talking back through `prompt()`, not
+`addJavascriptInterface`, which is unsafe before Android 4.2. A call waits 10 s, and after a
+failure the phone is left alone for 10 minutes. The n-signature solver (`NDecoder`) still needs
+Android 6.
 
 ## Memory on an old phone
 

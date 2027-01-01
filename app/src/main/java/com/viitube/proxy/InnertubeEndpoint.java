@@ -731,19 +731,22 @@ public class InnertubeEndpoint implements Endpoint {
 
     static SearchPage searchPage(String query, int startIndex, int limit, Config config,
                                  Context context) throws Exception {
+        // Started now, so the dated search runs alongside the ordinary one.
+        if (DateFilter.active()) DateFilter.lookAhead(query, startIndex + limit, config);
         SearchPage found = searchPageUnfiltered(query, startIndex, limit, config, context);
         SearchPage page = new SearchPage();
         if (DateFilter.active()) {
             // Settings > Date filter: results from around the cutoff date, not just the old ones
             // among today's results.
-            List<Video> pool = DateFilter.aroundSearch(query, config);
+            // One more than this page needs, so there is a next page while more can be found.
+            List<Video> pool = DateFilter.around(query, startIndex + limit, config);
             int from = Math.min(Math.max(0, startIndex - 1), pool.size());
             int to = Math.min(pool.size(), from + limit);
             List<Video> slice = new ArrayList<Video>();
             for (int i = from; i < to; i++) slice.add(pool.get(i).copy());
             page.videos = BlockList.filter(slice);
-            found.hasMore = to < pool.size();
-            found.total = pool.size();
+            found.hasMore = to > from && (to < pool.size() || DateFilter.canLookFurther(query));
+            found.total = found.hasMore ? Math.max(pool.size(), to + limit) : pool.size();
         } else {
             page.videos = BlockList.filter(found.videos);
         }
@@ -1106,6 +1109,12 @@ public class InnertubeEndpoint implements Endpoint {
             if (!videoId.equals(candidate.id)) videos.add(candidate);
         }
         if (videos.size() > 12) videos = new ArrayList<Video>(videos.subList(0, 12));
+        if (DateFilter.active()) {
+            JSONObject primary = firstObject(response, "videoPrimaryInfoRenderer");
+            JSONObject owner = firstObject(response, "videoOwnerRenderer");
+            videos = DateFilter.related(videoId, primary == null ? "" : runs(primary.optJSONObject("title")),
+                    owner == null ? "" : runs(owner.optJSONObject("title")), 0, 20, config).videos;
+        }
         enrichVideos(videos, config, context);
         String baseUrl = "http://" + requestHost(session);
         return buildFeed(videos, "Related videos",
@@ -1134,10 +1143,10 @@ public class InnertubeEndpoint implements Endpoint {
     static WatchPage watchPage(String videoId, int relatedLimit, Config config, Context context)
             throws Exception {
         WatchPage page = watchPageUnfiltered(videoId, relatedLimit, config, context);
-        List<Video> kept = BlockList.filter(page.related);
-        if (DateFilter.active() && !page.video.title.isEmpty()) {
-            kept = DateFilter.backfill(kept, new String[]{page.video.title}, relatedLimit, config);
-        }
+        List<Video> kept = DateFilter.active()
+                ? DateFilter.related(videoId, page.video.title, page.video.channel, 0,
+                        Math.min(relatedLimit, DateFilter.BATCH), config).videos
+                : BlockList.filter(page.related);
         if (kept != page.related) {
             page.related.clear();
             page.related.addAll(kept);
@@ -1283,9 +1292,16 @@ public class InnertubeEndpoint implements Endpoint {
      */
     static RelatedPage relatedPage(String videoId, int offset, int limit, Config config)
             throws Exception {
+        if (DateFilter.active()) return DateFilter.related(videoId, "", "", offset,
+                Math.min(limit, DateFilter.BATCH), config);
         RelatedPage page = relatedPageUnfiltered(videoId, offset, limit, config);
         page.videos = BlockList.filter(page.videos);
         return page;
+    }
+
+    /** YouTube's own related list, unfiltered, for the date filter to pick from. */
+    static RelatedPage relatedRaw(String videoId, int offset, int limit, Config config) throws Exception {
+        return relatedPageUnfiltered(videoId, offset, limit, config);
     }
 
     private static RelatedPage relatedPageUnfiltered(String videoId, int offset, int limit, Config config)
@@ -1632,6 +1648,8 @@ public class InnertubeEndpoint implements Endpoint {
         String continuation = "";
         boolean started;
         long loadedAt;
+        /** How many are in their final "Newest" order; those may already be on screen and never move. */
+        int sorted;
         /** Comments left out by the date filter; a page of only those still counts as progress. */
         int filtered;
         /** youtube.com's short comment count ("2.4M"), from the first page's header. */
@@ -1760,6 +1778,8 @@ public class InnertubeEndpoint implements Endpoint {
         return "";
     }
 
+    /** The size of the pages YoutubeiEndpoint cuts the list into. */
+    private static final int COMMENT_LIMIT_PAGE = 20;
     private static final long COMMENTS_MAX_AGE_MS = 15L * 60 * 1000;
     private static final java.util.Map<String, LoadedComments> COMMENTS =
             new java.util.LinkedHashMap<String, LoadedComments>(8, 0.75f, true) {
@@ -1884,10 +1904,13 @@ public class InnertubeEndpoint implements Endpoint {
             java.util.Set<String> visitedTokens = new java.util.HashSet<String>();
             // Settings > Date filter: pages of only too-new comments can run for a long time; stop
             // after a while with what was found (the chain is kept and goes on at the next call).
-            long deadline = DateFilter.active() ? System.currentTimeMillis() + 12000L : Long.MAX_VALUE;
+            // With nothing new for the page asked for it goes on longer: an empty page looks like the end.
+            long soft = DateFilter.active() ? System.currentTimeMillis() + 12000L : Long.MAX_VALUE;
+            long hard = DateFilter.active() ? System.currentTimeMillis() + 25000L : Long.MAX_VALUE;
             while (loaded.comments.size() < limit) {
                 if (loaded.started && loaded.continuation.isEmpty()) break;
-                if (System.currentTimeMillis() > deadline) break;
+                long time = System.currentTimeMillis();
+                if (time > hard || time > soft && loaded.comments.size() > limit - COMMENT_LIMIT_PAGE) break;
                 String token = loaded.started ? loaded.continuation
                         : initialCommentsContinuation(videoId, newest);
                 if (!visitedTokens.add(token)) { loaded.continuation = ""; break; }
@@ -1915,7 +1938,12 @@ public class InnertubeEndpoint implements Endpoint {
                         || visitedTokens.contains(next) || !progress ? "" : next;
             }
             if (newest) {
-                java.util.Collections.sort(loaded.comments, new NewestFirst());
+                // Only what arrived since the last page: pages are cut by position, so sorting the
+                // whole list again moved comments across pages, which lost some and repeated others.
+                int from = Math.min(loaded.sorted, loaded.comments.size());
+                java.util.Collections.sort(loaded.comments.subList(from, loaded.comments.size()),
+                        new NewestFirst());
+                loaded.sorted = loaded.comments.size();
             }
             List<Comment> out = new ArrayList<Comment>();
             // On 15.33.34+ the client already has native comment-image rendering and its
@@ -2385,8 +2413,15 @@ public class InnertubeEndpoint implements Endpoint {
     }
 
     private String suggestions(String query, Config config) throws Exception {
-        JSONObject response = post("search", InnertubeEndpoint.context(config).put("query", query), config);
-        List<Video> videos = collectVideos(response, 8);
+        List<Video> videos;
+        if (DateFilter.active()) {
+            // The predictions are video titles, so they come from the dated search too.
+            videos = DateFilter.around(query, 5, config);
+            if (videos.size() > 8) videos = videos.subList(0, 8);
+        } else {
+            JSONObject response = post("search", InnertubeEndpoint.context(config).put("query", query), config);
+            videos = collectVideos(response, 8);
+        }
         StringBuilder xml = new StringBuilder("<?xml version='1.0' encoding='UTF-8'?><toplevel><CompleteSuggestion>");
         for (Video video : videos) {
             xml.append("<suggestion data='").append(XmlUtil.escape(video.title)).append("'/>");
@@ -2619,7 +2654,8 @@ public class InnertubeEndpoint implements Endpoint {
         }
         List<Video> found = accountFeedUnfiltered(browseId, limit, config, region);
         // The other feeds are the account's own lists, which stay whole.
-        if ("FEwhat_to_watch".equals(browseId) || "FEsubscriptions".equals(browseId)) {
+        if ("FEwhat_to_watch".equals(browseId)) return DateFilter.home(found, limit, config);
+        if ("FEsubscriptions".equals(browseId)) {
             return DateFilter.backfill(BlockList.filter(found), DateFilter.homeSeeds(), limit, config);
         }
         return DateFilter.filterResolving(found, config, 40);
@@ -2644,13 +2680,22 @@ public class InnertubeEndpoint implements Endpoint {
      * supplied by YouTube and flatten only video entries because the 15.33.34 client renders
      * the classic video-with-context cards itself.
      */
+    /** A page of Home with the date filter on; the recommendations are only read for the first. */
+    static RelatedPage datedHome(int offset, Config config, String region) {
+        List<Video> recommended = null;
+        if (offset == 0) {
+            recommended = accountFeedUnfiltered("FEwhat_to_watch", 30, config, region);
+            if (recommended.isEmpty()) recommended = homeRecommendationsUnfiltered(30, config, region);
+        }
+        return DateFilter.homePage(recommended, offset, DateFilter.BATCH, config);
+    }
+
     static List<Video> homeRecommendations(int limit, Config config) {
         return homeRecommendations(limit, config, null);
     }
 
     static List<Video> homeRecommendations(int limit, Config config, String region) {
-        return DateFilter.backfill(BlockList.filter(homeRecommendationsUnfiltered(limit, config, region)),
-                DateFilter.homeSeeds(), limit, config);
+        return DateFilter.home(homeRecommendationsUnfiltered(limit, config, region), limit, config);
     }
 
     private static List<Video> homeRecommendationsUnfiltered(int limit, Config config, String region) {
@@ -2896,6 +2941,11 @@ public class InnertubeEndpoint implements Endpoint {
      */
     static void dropHistory() {
         historyCache = null;
+    }
+
+    /** What the account watched, whatever its date: only its words are used, to find older videos. */
+    static List<Video> historyForSeeds(Config config) {
+        return accountFeedUnfiltered("FEhistory", 12, config, null);
     }
 
     static List<Video> watchHistory(int limit, Config config) {

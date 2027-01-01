@@ -32,6 +32,8 @@ final class TasteProfile {
     private final List<String> queries = new ArrayList<String>();
     private final List<String> channels = new ArrayList<String>();
     private final List<String> videos = new ArrayList<String>();
+    private final List<String> titles = new ArrayList<String>();
+    private final List<String> names = new ArrayList<String>();
     private boolean dirty;
 
     private TasteProfile(Context context) {
@@ -71,6 +73,29 @@ final class TasteProfile {
             dirty = true;
         }
         write();
+    }
+
+    /** The words of a watched video, for finding others like it. */
+    synchronized void rememberWatched(String title, String channelName) {
+        keep(titles, DateFilter.seed(title));
+        keep(names, channelName == null ? "" : channelName.trim());
+        write();
+    }
+
+    private void keep(List<String> list, String value) {
+        if (value.isEmpty()) return;
+        list.remove(value);
+        list.add(0, value);
+        while (list.size() > MAX_VIDEOS) list.remove(list.size() - 1);
+        dirty = true;
+    }
+
+    synchronized List<String> watchedTitles(int count) {
+        return new ArrayList<String>(titles.subList(0, Math.min(count, titles.size())));
+    }
+
+    synchronized List<String> watchedNames(int count) {
+        return new ArrayList<String>(names.subList(0, Math.min(count, names.size())));
     }
 
     /** The searches to build a feed out of, newest first. */
@@ -120,6 +145,8 @@ final class TasteProfile {
         queries.clear();
         channels.clear();
         videos.clear();
+        titles.clear();
+        names.clear();
         dirty = true;
         write();
     }
@@ -133,6 +160,8 @@ final class TasteProfile {
             fill(queries, stored.optJSONArray("queries"));
             fill(channels, stored.optJSONArray("channels"));
             fill(videos, stored.optJSONArray("videos"));
+            fill(titles, stored.optJSONArray("titles"));
+            fill(names, stored.optJSONArray("names"));
         } catch (Exception e) {
             android.util.Log.w(TAG, "Could not read what was searched for: " + e);
         }
@@ -153,7 +182,9 @@ final class TasteProfile {
             JSONObject stored = new JSONObject()
                     .put("queries", new JSONArray(queries))
                     .put("channels", new JSONArray(channels))
-                    .put("videos", new JSONArray(videos));
+                    .put("videos", new JSONArray(videos))
+                    .put("titles", new JSONArray(titles))
+                    .put("names", new JSONArray(names));
             HttpClient.writeFile(file, stored.toString());
         } catch (Exception e) {
             android.util.Log.w(TAG, "Could not keep what was searched for: " + e);

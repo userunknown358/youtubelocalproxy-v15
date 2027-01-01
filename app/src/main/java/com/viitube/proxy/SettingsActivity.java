@@ -551,18 +551,15 @@ public class SettingsActivity extends Activity {
                 "Removes the self-hosted address, turns that option off and forgets which "
                         + "instances were used or failed. Takes effect at once.");
 
-        boolean canMint = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M;
         poToken = new CheckBox(this);
-        poToken.setText(canMint ? "Mint a proof-of-origin token"
-                : "Mint a proof-of-origin token (needs Android 6)");
-        poToken.setChecked(canMint && config.getBool("po_token", true));
-        poToken.setEnabled(canMint);
+        poToken.setText("Mint a proof-of-origin token");
+        poToken.setChecked(config.getBool("po_token", true));
         option(screen, null, poToken,
                 "YouTube serves only the first minute of a video to a client it cannot place. "
                         + "The token that vouches for one is made by a program of YouTube's own "
                         + "that runs in a browser, so the proxy runs it in a hidden WebView and "
-                        + "sends it with the requests of the browser client. Android 6 and newer "
-                        + "only. On to begin with: the links that token unlocks are signed in a "
+                        + "sends it with the requests of the browser client. Before Android 6 this is "
+                        + "experimental and may not work on every phone. On to begin with: the links that token unlocks are signed in a "
                         + "way this proxy cannot undo yet, so it changes nothing for playback "
                         + "today, and everything else works the same without it.");
 

@@ -53,6 +53,7 @@ final class DateFilter {
     private static final Pattern YMD_FIND = Pattern.compile("(\\d{4})-(\\d{2})-(\\d{2})");
 
     private static SharedPreferences prefs;
+    private static Context appContext;
     /** Channel id -> creation time (ms), -1 when YouTube gave none. Persisted. */
     private static final Map<String, Long> JOINED = new HashMap<String, Long>();
 
@@ -63,6 +64,7 @@ final class DateFilter {
 
     static synchronized void init(Context context) {
         if (prefs != null) return;
+        appContext = context.getApplicationContext();
         prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
             Object value = entry.getValue();
@@ -297,7 +299,7 @@ final class DateFilter {
         }
     };
     static final java.util.concurrent.ExecutorService LOOKUPS =
-            java.util.concurrent.Executors.newFixedThreadPool(6, new java.util.concurrent.ThreadFactory() {
+            java.util.concurrent.Executors.newFixedThreadPool(12, new java.util.concurrent.ThreadFactory() {
                 @Override
                 public Thread newThread(Runnable r) {
                     Thread thread = new Thread(r, "datefilter-lookup");
@@ -342,7 +344,7 @@ final class DateFilter {
                 public Void call() {
                     long time = -1;
                     try {
-                        org.json.JSONObject root = PlayerLookup.fetchUploadMetadata(video.id, config, null);
+                        org.json.JSONObject root = PlayerLookup.fetchUploadMetadata(video.id, config, appContext);
                         org.json.JSONObject microformat = root == null ? null : root.optJSONObject("microformat");
                         org.json.JSONObject renderer = microformat == null
                                 ? null : microformat.optJSONObject("playerMicroformatRenderer");
@@ -362,7 +364,7 @@ final class DateFilter {
         }
         if (jobs.isEmpty()) return;
         try {
-            LOOKUPS.invokeAll(jobs, 25, java.util.concurrent.TimeUnit.SECONDS);
+            LOOKUPS.invokeAll(jobs, 8, java.util.concurrent.TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -378,65 +380,145 @@ final class DateFilter {
 
     // ------------------------------------------------------------------ videos from around the cutoff
 
-    private static final Map<String, Object[]> AROUND = new java.util.LinkedHashMap<String, Object[]>(8, 0.75f, true) {
+    /** The results found so far for one query, and how far back the search has got. */
+    private static final class Pool {
+        final List<InnertubeEndpoint.Video> videos = new ArrayList<InnertubeEndpoint.Video>();
+        final java.util.Set<String> seen = new java.util.HashSet<String>();
+        List<String> queries;
+        /** Found but not yet date-checked. */
+        final List<InnertubeEndpoint.Video> pending = new ArrayList<InnertubeEndpoint.Video>();
+        int next;
+        long used;
+    }
+
+    private static final Map<String, Pool> AROUND = new java.util.LinkedHashMap<String, Pool>(16, 0.75f, true) {
         @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Object[]> eldest) {
-            return size() > 12;
+        protected boolean removeEldestEntry(Map.Entry<String, Pool> eldest) {
+            return size() > 48;
         }
     };
     private static final String[] MONTH_NAMES = {"January", "February", "March", "April", "May", "June",
             "July", "August", "September", "October", "November", "December"};
     private static final String[] HOME_SEEDS = {"popular", "music", "gaming", "news", "funny", "trailer"};
+    private static final long POOL_TTL = 30L * 60 * 1000;
+    /** How long one request may go on looking further back. */
+    private static final long LOOK_MS = 15_000L;
+    /** Videos per page of Home, Search and the list under a video while the filter is on. */
+    static final int BATCH = 5;
+    private static final int CHECKED_AT_ONCE = 8;
+    private static final java.util.concurrent.ExecutorService AHEAD =
+            java.util.concurrent.Executors.newFixedThreadPool(2);
+
+    /** Finds the next search batch while the current one is on screen. */
+    static void lookAhead(final String query, final int need, final Config config) {
+        AHEAD.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    around(query, need, config);
+                } catch (RuntimeException e) {
+                    android.util.Log.i("DateFilter", "looking ahead failed: " + e);
+                }
+            }
+        });
+    }
 
     /**
-     * Search results from around the cutoff: the query alone, and with the cutoff's year, the year
-     * before and the cutoff's month added (YouTube cannot search a date range, so the year in
-     * the words is the nearest thing). Whatever is after the cutoff is dropped; the rest is
-     * ordered by how close its upload was to the cutoff, videos with no readable date last.
+     * The searches to work through for a query, nearest the cutoff first: YouTube's before:/after:
+     * operators (with plain year wording as a second way), then half-year windows further and
+     * further back to 2005 (or to the start of the shown window).
      */
-    static List<InnertubeEndpoint.Video> aroundSearch(String query, Config config) {
-        long cutoff = cutoff();
-        if (cutoff <= 0) return new ArrayList<InnertubeEndpoint.Video>();
-        String key = query + "|" + cutoff;
-        synchronized (AROUND) {
-            Object[] hit = AROUND.get(key);
-            if (hit != null && System.currentTimeMillis() - (Long) hit[1] < 10L * 60 * 1000) {
-                @SuppressWarnings("unchecked")
-                List<InnertubeEndpoint.Video> cached = (List<InnertubeEndpoint.Video>) hit[0];
-                return cached;
-            }
-        }
+    private static List<String> queriesFor(String query, long cutoff) {
+        int split = query.indexOf('\u0001');
+        String words = split < 0 ? query : query.substring(0, split);
+        String params = split < 0 ? "" : query.substring(split);
+        SimpleDateFormat day = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        day.setTimeZone(TimeZone.getTimeZone("UTC"));
         java.util.Calendar calendar = java.util.Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US);
         calendar.setTimeInMillis(cutoff);
         int year = calendar.get(java.util.Calendar.YEAR);
         String month = MONTH_NAMES[calendar.get(java.util.Calendar.MONTH)];
-        List<String> queries = new ArrayList<String>();
-        queries.add(query);
-        if (query.indexOf('\u0001') < 0) {
-            queries.add(query + " " + year);
-            queries.add(query + " " + month + " " + year);
-            queries.add(query + " " + (year - 1));
+        calendar.add(java.util.Calendar.DAY_OF_MONTH, 1);
+        String before = day.format(calendar.getTime());
+
+        List<String> out = new ArrayList<String>();
+        out.add(words + " before:" + before + params);
+        out.add(words + " " + year + params);
+        out.add(words + " " + month + " " + year + params);
+        out.add(query);
+        long floor = Math.max(lowerBound(), 1104537600000L); // 2005-01-01
+        while (calendar.getTimeInMillis() > floor) {
+            String end = day.format(calendar.getTime());
+            calendar.add(java.util.Calendar.MONTH, -6);
+            out.add(words + " after:" + day.format(calendar.getTime()) + " before:" + end + params);
         }
-        final List<InnertubeEndpoint.Video> pool = new ArrayList<InnertubeEndpoint.Video>();
-        List<InnertubeEndpoint.Video> raw = new ArrayList<InnertubeEndpoint.Video>();
-        java.util.Set<String> seen = new java.util.HashSet<String>();
-        for (String q : queries) {
-            try {
-                for (InnertubeEndpoint.Video video : InnertubeEndpoint.searchRaw(q, 40, config)) {
-                    if (seen.add(video.id)) raw.add(video);
-                }
-            } catch (Exception e) {
-                android.util.Log.i("DateFilter", "around-search \"" + q + "\" failed: " + e);
+        return out;
+    }
+
+    /**
+     * Videos on or before the cutoff for a query, at least {@code need} of them unless there are
+     * no more (or this request ran out of time; the next one carries on). The list only grows,
+     * so page offsets stay valid.
+     */
+    static List<InnertubeEndpoint.Video> around(String query, int need, Config config) {
+        final long cutoff = cutoff();
+        if (cutoff <= 0) return new ArrayList<InnertubeEndpoint.Video>();
+        Pool pool;
+        synchronized (AROUND) {
+            String key = query + "|" + cutoff + "|" + lowerBound();
+            pool = AROUND.get(key);
+            if (pool == null || System.currentTimeMillis() - pool.used > POOL_TTL) {
+                pool = new Pool();
+                pool.queries = queriesFor(query, cutoff);
+                AROUND.put(key, pool);
             }
+            pool.used = System.currentTimeMillis();
         }
-        // Labels like "3 years ago" span a year: look up the exact date of those near the cutoff.
-        resolveBorderline(raw, config, 40);
-        for (InnertubeEndpoint.Video video : raw) {
-            if (!videoTooNew(video)) pool.add(video);
+        synchronized (pool) {
+            long deadline = System.currentTimeMillis() + LOOK_MS;
+            while (pool.videos.size() < need && System.currentTimeMillis() < deadline) {
+                if (pool.pending.isEmpty()) {
+                    if (pool.next >= pool.queries.size()) break;
+                    String q = pool.queries.get(pool.next);
+                    try {
+                        for (InnertubeEndpoint.Video video : InnertubeEndpoint.searchRaw(q, 20, config)) {
+                            if (pool.seen.add(video.id)) pool.pending.add(video);
+                        }
+                    } catch (Exception e) {
+                        android.util.Log.i("DateFilter", "around-search \"" + q + "\" failed: " + e);
+                        // Offline or refused: leave this one for the next request.
+                        break;
+                    }
+                    pool.next++;
+                    sortByCloseness(pool.pending, cutoff);
+                    continue;
+                }
+                // A few at a time: each unclear date costs a lookup, so check only what is needed.
+                List<InnertubeEndpoint.Video> chunk = new ArrayList<InnertubeEndpoint.Video>(
+                        pool.pending.subList(0, Math.min(CHECKED_AT_ONCE, pool.pending.size())));
+                pool.pending.subList(0, chunk.size()).clear();
+                resolveBorderline(chunk, config, CHECKED_AT_ONCE);
+                List<InnertubeEndpoint.Video> kept = new ArrayList<InnertubeEndpoint.Video>();
+                for (InnertubeEndpoint.Video video : chunk) {
+                    if (!videoTooNew(video)) kept.add(video);
+                }
+                pool.videos.addAll(BlockList.filter(kept));
+            }
+            return new ArrayList<InnertubeEndpoint.Video>(pool.videos);
         }
+    }
+
+    /** Whether asking {@link #around} for more could still find something. */
+    static boolean canLookFurther(String query) {
+        synchronized (AROUND) {
+            Pool pool = AROUND.get(query + "|" + cutoff() + "|" + lowerBound());
+            return pool == null || pool.next < pool.queries.size() || !pool.pending.isEmpty();
+        }
+    }
+
+    private static void sortByCloseness(List<InnertubeEndpoint.Video> videos, final long target) {
         final long now = System.currentTimeMillis();
-        final long target = cutoff;
-        java.util.Collections.sort(pool, new java.util.Comparator<InnertubeEndpoint.Video>() {
+        java.util.Collections.sort(videos, new java.util.Comparator<InnertubeEndpoint.Video>() {
             @Override
             public int compare(InnertubeEndpoint.Video a, InnertubeEndpoint.Video b) {
                 return Long.compare(distance(a), distance(b));
@@ -447,8 +529,321 @@ final class DateFilter {
                 return t < 0 ? Long.MAX_VALUE : Math.abs(target - t);
             }
         });
-        synchronized (AROUND) { AROUND.put(key, new Object[]{pool, System.currentTimeMillis()}); }
-        return pool;
+    }
+
+    static List<InnertubeEndpoint.Video> aroundSearch(String query, Config config) {
+        return around(query, 30, config);
+    }
+
+    // ------------------------------------------------------------------ Home
+
+    /** The Home list as built so far; later pages carry on from it. */
+    private static final class HomeFeed {
+        final List<InnertubeEndpoint.Video> videos = new ArrayList<InnertubeEndpoint.Video>();
+        final java.util.Set<String> ids = new java.util.HashSet<String>();
+        final List<InnertubeEndpoint.Video> recommended = new ArrayList<InnertubeEndpoint.Video>();
+        final List<String> seeds = new ArrayList<String>();
+        final Map<String, Integer> taken = new HashMap<String, Integer>();
+        int turn;
+        boolean general;
+        String key = "";
+    }
+
+    private static HomeFeed homeFeed;
+    /** Not the class lock: building the seeds waits on the network, and date checks must not wait with it. */
+    private static final Object HOME_LOCK = new Object();
+
+    /**
+     * Videos {@code offset} and after of Home at the cutoff, built from this person: YouTube's
+     * own recommendations that are old enough, then, two at a time in turn, videos from on or
+     * before the date for what was searched, watched and subscribed to. General seeds only
+     * when nothing personal is left. {@code recommended} is given for the first page.
+     */
+    static InnertubeEndpoint.RelatedPage homePage(List<InnertubeEndpoint.Video> recommended,
+                                                  int offset, int limit, Config config) {
+        String key = cutoff() + "|" + lowerBound();
+        HomeFeed feed;
+        synchronized (HOME_LOCK) {
+            if (offset == 0 || homeFeed == null || !homeFeed.key.equals(key)) {
+                homeFeed = new HomeFeed();
+                homeFeed.key = key;
+                if (recommended != null) homeFeed.recommended.addAll(recommended);
+                homeFeed.seeds.addAll(personalSeeds(recommended, config));
+            }
+            feed = homeFeed;
+        }
+        InnertubeEndpoint.RelatedPage page = new InnertubeEndpoint.RelatedPage();
+        final HomeFeed built = feed;
+        final int next = offset + 2 * limit;
+        final Config settings = config;
+        synchronized (feed) {
+            fill(feed, offset + limit, config);
+            int from = Math.min(offset, feed.videos.size());
+            int to = Math.min(feed.videos.size(), offset + limit);
+            for (int i = from; i < to; i++) page.videos.add(feed.videos.get(i).copy());
+            page.hasMore = to > from && (feed.videos.size() > to || !feed.recommended.isEmpty()
+                    || !feed.seeds.isEmpty() || !feed.general);
+        }
+        if (page.hasMore) {
+            AHEAD.execute(new Runnable() {
+                @Override
+                public void run() {
+                    synchronized (built) {
+                        fill(built, next, settings);
+                    }
+                }
+            });
+        }
+        return page;
+    }
+
+    private static void fill(HomeFeed feed, int need, Config config) {
+        long deadline = System.currentTimeMillis() + LOOK_MS;
+        while (feed.videos.size() < need && System.currentTimeMillis() < deadline) {
+            if (!feed.recommended.isEmpty()) {
+                List<InnertubeEndpoint.Video> chunk = new ArrayList<InnertubeEndpoint.Video>(
+                        feed.recommended.subList(0, Math.min(CHECKED_AT_ONCE, feed.recommended.size())));
+                feed.recommended.subList(0, chunk.size()).clear();
+                resolveBorderline(chunk, config, CHECKED_AT_ONCE);
+                for (InnertubeEndpoint.Video video : BlockList.filter(chunk)) {
+                    if (feed.ids.add(video.id)) feed.videos.add(video);
+                }
+            } else if (!feed.seeds.isEmpty()) {
+                searchTogether(feed, config);
+                int at = feed.turn % feed.seeds.size();
+                String seed = feed.seeds.get(at);
+                Integer taken = feed.taken.get(seed);
+                int from = taken == null ? 0 : taken;
+                List<InnertubeEndpoint.Video> found = around(seed, from + 2, config);
+                int to = Math.min(found.size(), from + 2);
+                for (int i = from; i < to; i++) {
+                    if (feed.ids.add(found.get(i).id)) feed.videos.add(found.get(i).copy());
+                }
+                feed.taken.put(seed, Math.max(from, to));
+                if (found.size() <= to && !canLookFurther(seed)) feed.seeds.remove(at);
+                else feed.turn++;
+            } else if (!feed.general) {
+                feed.general = true;
+                feed.seeds.addAll(java.util.Arrays.asList(HOME_SEEDS));
+            } else {
+                break;
+            }
+        }
+    }
+
+    private static final java.util.concurrent.ExecutorService SEARCHERS =
+            java.util.concurrent.Executors.newFixedThreadPool(3);
+
+    /** Searches the next three seeds at once, so that taking from them in turn does not wait on each. */
+    private static void searchTogether(HomeFeed feed, final Config config) {
+        List<java.util.concurrent.Callable<Void>> jobs = new ArrayList<java.util.concurrent.Callable<Void>>();
+        for (int i = 0; i < 3 && i < feed.seeds.size(); i++) {
+            final String seed = feed.seeds.get((feed.turn + i) % feed.seeds.size());
+            Integer taken = feed.taken.get(seed);
+            final int need = (taken == null ? 0 : taken) + 2;
+            jobs.add(new java.util.concurrent.Callable<Void>() {
+                @Override
+                public Void call() {
+                    around(seed, need, config);
+                    return null;
+                }
+            });
+        }
+        try {
+            SEARCHERS.invokeAll(jobs, LOOK_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** For the apps and pages that take Home in one piece. */
+    static List<InnertubeEndpoint.Video> home(List<InnertubeEndpoint.Video> recommended, int limit,
+                                              Config config) {
+        if (!active()) return BlockList.filter(recommended);
+        return homePage(recommended, 0, limit, config).videos;
+    }
+
+    private static List<String> personalSeeds(List<InnertubeEndpoint.Video> recommended, final Config config) {
+        java.util.concurrent.Future<List<String[]>> channels = SEARCHERS.submit(
+                new java.util.concurrent.Callable<List<String[]>>() {
+                    @Override
+                    public List<String[]> call() {
+                        return InnertubeEndpoint.subscribedChannelsAll(config);
+                    }
+                });
+        List<List<String>> kinds = new ArrayList<List<String>>();
+        if (appContext != null) {
+            TasteProfile taste = TasteProfile.get(appContext);
+            kinds.add(taste.searches(4));
+            kinds.add(taste.watchedTitles(4));
+            kinds.add(taste.watchedNames(4));
+        }
+        List<String> history = new ArrayList<String>();
+        for (InnertubeEndpoint.Video video : InnertubeEndpoint.historyForSeeds(config)) {
+            if (history.size() >= 6) break;
+            history.add(history.size() % 2 == 0 ? seed(video.title) : video.channel);
+        }
+        kinds.add(history);
+        List<String> subscribed = new ArrayList<String>();
+        try {
+            for (String[] channel : channels.get(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                if (subscribed.size() >= 4) break;
+                subscribed.add(channel[1]);
+            }
+        } catch (Exception e) {
+            android.util.Log.i("DateFilter", "subscriptions not ready for Home: " + e);
+        }
+        kinds.add(subscribed);
+        List<String> now = new ArrayList<String>();
+        if (recommended != null) {
+            for (InnertubeEndpoint.Video video : recommended) {
+                if (now.size() >= 4) break;
+                now.add(seed(video.title));
+            }
+        }
+        kinds.add(now);
+        java.util.Set<String> seeds = new java.util.LinkedHashSet<String>();
+        for (int round = 0; round < 6 && seeds.size() < 12; round++) {
+            for (List<String> kind : kinds) {
+                if (round < kind.size() && seeds.size() < 12 && kind.get(round) != null
+                        && !kind.get(round).trim().isEmpty()) {
+                    seeds.add(kind.get(round).trim());
+                }
+            }
+        }
+        return new ArrayList<String>(seeds);
+    }
+
+    /** A title cut down to search words: no bracketed extras or punctuation, at most six words. */
+    static String seed(String title) {
+        if (title == null) return "";
+        String text = title.replaceAll("\\([^)]*\\)|\\[[^\\]]*\\]", " ")
+                .replaceAll("[|:#\"!?,.\\-_/]+", " ").trim();
+        if (text.isEmpty()) return title.trim();
+        String[] words = text.split("\\s+");
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < words.length && i < 6; i++) out.append(i > 0 ? " " : "").append(words[i]);
+        return out.toString();
+    }
+
+    // ------------------------------------------------------------------ under a video
+
+    /** The list under one video: YouTube's related ones that are old enough, then more of the same subject. */
+    private static final class Under {
+        final List<InnertubeEndpoint.Video> videos = new ArrayList<InnertubeEndpoint.Video>();
+        final java.util.Set<String> ids = new java.util.HashSet<String>();
+        String title = "";
+        String channel = "";
+        int rawOffset;
+        boolean rawDone;
+        /** How much of each subject's results has been taken. */
+        final Map<String, Integer> taken = new HashMap<String, Integer>();
+        boolean done;
+    }
+
+    private static final Map<String, Under> UNDER = new java.util.LinkedHashMap<String, Under>(8, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Under> eldest) {
+            return size() > 12;
+        }
+    };
+
+    /**
+     * Videos {@code offset} and after of the list under a video, all on or before the cutoff and
+     * all found from that video. {@code title} and {@code channel} may be empty on later pages.
+     */
+    static InnertubeEndpoint.RelatedPage related(final String videoId, String title, String channel,
+                                                 final int offset, final int limit, final Config config) {
+        final InnertubeEndpoint.RelatedPage page = relatedNow(videoId, title, channel, offset, limit, config);
+        if (page.hasMore) {
+            AHEAD.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        relatedNow(videoId, "", "", offset + page.videos.size(), limit, config);
+                    } catch (RuntimeException e) {
+                        android.util.Log.i("DateFilter", "looking ahead failed: " + e);
+                    }
+                }
+            });
+        }
+        return page;
+    }
+
+    private static InnertubeEndpoint.RelatedPage relatedNow(String videoId, String title, String channel,
+                                                            int offset, int limit, Config config) {
+        Under under;
+        synchronized (UNDER) {
+            String key = videoId + "|" + cutoff() + "|" + lowerBound();
+            under = UNDER.get(key);
+            if (under == null) {
+                under = new Under();
+                under.ids.add(videoId);
+                UNDER.put(key, under);
+            }
+        }
+        InnertubeEndpoint.RelatedPage page = new InnertubeEndpoint.RelatedPage();
+        synchronized (under) {
+            if (title != null && !title.isEmpty()) under.title = title;
+            if (channel != null && !channel.isEmpty()) under.channel = channel;
+            int need = offset + limit;
+            // YouTube's own related videos first.
+            for (int pull = 0; pull < 3 && !under.rawDone && under.videos.size() < need; pull++) {
+                try {
+                    InnertubeEndpoint.RelatedPage raw =
+                            InnertubeEndpoint.relatedRaw(videoId, under.rawOffset, 10, config);
+                    under.rawOffset += raw.videos.size();
+                    under.rawDone = !raw.hasMore;
+                    resolveBorderline(raw.videos, config, 10);
+                    for (InnertubeEndpoint.Video video : BlockList.filter(raw.videos)) {
+                        if (under.ids.add(video.id)) under.videos.add(video);
+                    }
+                } catch (Exception e) {
+                    android.util.Log.i("DateFilter", "related of " + videoId + " failed: " + e);
+                    break;
+                }
+            }
+            // The video page waits for this: with a few in hand, searching for more is left for later.
+            if (under.videos.size() < need && (offset > 0 || under.videos.size() < 3)) {
+                addSubjects(under, need, config);
+            }
+            int from = Math.min(offset, under.videos.size());
+            int to = Math.min(under.videos.size(), need);
+            for (int i = from; i < to; i++) page.videos.add(under.videos.get(i).copy());
+            page.hasMore = to > from && (under.videos.size() > to || !under.done);
+        }
+        return page;
+    }
+
+    private static void addSubjects(Under under, int need, Config config) {
+        java.util.Set<String> subjects = new java.util.LinkedHashSet<String>();
+        subjects.add(seed(under.title));
+        subjects.add(under.channel.trim());
+        String[] words = seed(under.title).split(" ");
+        if (words.length > 3) subjects.add(words[0] + " " + words[1] + " " + words[2]);
+        subjects.remove("");
+        under.done = false;
+        while (under.videos.size() < need) {
+            boolean added = false;
+            boolean further = false;
+            for (String subject : subjects) {
+                Integer taken = under.taken.get(subject);
+                int from = taken == null ? 0 : taken;
+                List<InnertubeEndpoint.Video> found = around(subject, from + 8, config);
+                int to = Math.min(found.size(), from + 8);
+                for (int i = from; i < to; i++) {
+                    if (under.ids.add(found.get(i).id)) under.videos.add(found.get(i).copy());
+                }
+                if (to > from) added = true;
+                under.taken.put(subject, Math.max(from, to));
+                if (canLookFurther(subject) || found.size() > to) further = true;
+                if (under.videos.size() >= need) break;
+            }
+            if (!added) {
+                under.done = !further;
+                break;
+            }
+        }
     }
 
     /** Fills a feed that the filter thinned out with videos from around the cutoff. */
@@ -663,6 +1058,8 @@ final class DateFilter {
     static void changed() {
         BlockList.touch();
         synchronized (AROUND) { AROUND.clear(); }
+        synchronized (UNDER) { UNDER.clear(); }
+        synchronized (HOME_LOCK) { homeFeed = null; }
         synchronized (SUBS) { SUBS.clear(); }
         InnertubeEndpoint.dropCommentLists();
         InnertubeEndpoint.dropHistory();

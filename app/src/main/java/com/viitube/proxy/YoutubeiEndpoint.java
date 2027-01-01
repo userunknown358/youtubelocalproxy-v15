@@ -36,6 +36,7 @@ public class YoutubeiEndpoint implements Endpoint {
     private static final String PROTOBUF = "application/x-protobuf";
     private static final int MAX_BODY = 2 * 1024 * 1024;
     private static final int PAGE_SIZE = 20;
+    private static final String HOME_TOKEN = "h";
     /** Uploads on the first page of a channel; the rest is loaded while scrolling. */
     private static final int CHANNEL_UPLOADS = 30;
 
@@ -568,12 +569,16 @@ public class YoutubeiEndpoint implements Endpoint {
     ProtoWriter category = new ProtoWriter();
 
     // normal row
-    category.writeBytes(3, row("Proxy Continued by", "userunknown358"));
+    category.writeBytes(3, linkRow("Proxy Continued by", "userunknown358",
+            "https://github.com/userunknown358"));
     // row that opens a popup
     category.writeBytes(3, popupRow("Project information", "Made by userunknown358, this project brings accuracy to modern YouTube clients",
             "Insert title here... XD", "Served by the proxy, currently vibecoded slop, may be modified by hand at some point. If you are seeing this on a PLE tweak keep in mind that this is an unofficial addon, not made by me"));
 
-    category.writeInt32(4, 10009); // About category
+    // Category id on the wire. 15.33.34's AboutPrefsFragment asks SettingsActivity for category 10009,
+    // and SettingsActivity compares that with bfgp.a(wireValue), which maps wire N to N+1 (10008 -> 10009).
+    // 10009 on the wire became 10010, so the About page never found its rows.
+    category.writeInt32(4, 10008); // About category
     byte[] wrapped = bytesField(66930374, category.toByteArray());
     ProtoWriter out = new ProtoWriter();
     out.writeBytes(6, wrapped);
@@ -585,6 +590,14 @@ private static byte[] row(String title, String summary) {
     ProtoWriter r = new ProtoWriter();
     r.writeBytes(1, text(title));
     if (summary != null) r.writeBytes(3, text(summary));
+    return bytesField(76886494, r.toByteArray());
+}
+
+private static byte[] linkRow(String title, String summary, String url) {
+    ProtoWriter r = new ProtoWriter();
+    r.writeBytes(1, text(title));
+    r.writeBytes(3, text(summary));
+    r.writeBytes(4, urlEndpoint(url));
     return bytesField(76886494, r.toByteArray());
 }
 
@@ -1271,6 +1284,27 @@ private static byte[] text(String s) {
             return protobuf(YoutubeiResponses.home(version, videos, videos, now,
                     feedAvatars(videos, config), null, null, null));
         }
+        // Settings > Date filter: Home comes a few videos at a time and goes on as it is scrolled.
+        // Not cached: the later pages have to follow on from this one.
+        if (id.startsWith("FEwhat_to_watch") && DateFilter.active()) {
+            InnertubeEndpoint.RelatedPage first = InnertubeEndpoint.datedHome(0, config, gl);
+            List<InnertubeEndpoint.Video> home = first.videos;
+            boolean v11 = version >= 11;
+            // Only the 11.x tab strip shows these with Home; newer apps ask when their tab is opened.
+            boolean account = v11 && version < YoutubeiResponses.PIVOT_BAR_VERSION && YouTubeAuth.signedIn();
+            YoutubeiResponses.HOME_NEXT.set(
+                    nextToken(HOME_TOKEN, 0, home.size(), first.hasMore, "date"));
+            try {
+                return protobuf(YoutubeiResponses.home(version, home,
+                        v11 ? home : popular(gl, "Music", 20, config), now,
+                        v11 && version >= YoutubeiResponses.PIVOT_BAR_VERSION
+                                ? feedAvatars(home, config) : NO_AVATARS,
+                        account ? InnertubeEndpoint.accountFeed("FEsubscriptions", 40, config) : null,
+                        account ? InnertubeEndpoint.subscribedChannels(config) : null, selectedTab));
+            } finally {
+                YoutubeiResponses.HOME_NEXT.remove();
+            }
+        }
         if (id.startsWith("FEwhat_to_watch") && YouTubeAuth.signedIn()) {
             // Signed in: the account's own recommendations, as youtube.com shows them.
             String key = "home_account_" + gl + "_" + Integer.toHexString(YouTubeAuth.accountName().hashCode()) + "_"
@@ -1302,7 +1336,8 @@ private static byte[] text(String s) {
                     + selSuffix;
             TasteProfile taste = TasteProfile.get(context);
             boolean profiled = taste.ready();
-            if (profiled) key += "_" + taste.signature();
+            // With a date set, Home follows every search and watched video.
+            if (profiled || DateFilter.active()) key += "_" + taste.signature();
             byte[] cached = cached(context, key, profiled ? PROFILE_MAX_AGE_MS : POPULAR_MAX_AGE_MS);
             if (cached != null) return protobuf(cached);
             List<InnertubeEndpoint.Video> home = InnertubeEndpoint.homeRecommendations(30, config, gl);
@@ -1392,6 +1427,7 @@ private static byte[] text(String s) {
                 boolean withComments = slim && config.getBool("show_comments", true);
                 InnertubeEndpoint.WatchPage page = InnertubeEndpoint.watchPage(videoId, PAGE_SIZE, config, context);
                 TasteProfile.get(context).rememberWatch(videoId, page.video.channelId);
+                TasteProfile.get(context).rememberWatched(page.video.title, page.video.channel);
                 List<InnertubeEndpoint.Comment> comments = new ArrayList<InnertubeEndpoint.Comment>();
                 String relatedToken = withComments ? ""
                         : nextToken(RELATED_TOKEN, 0, page.related.size(), true, videoId);
@@ -1596,12 +1632,22 @@ private static byte[] text(String s) {
             android.util.Log.i(TAG, "No answer for this continuation");
             return protobuf(new byte[0]);
         }
+        if (HOME_TOKEN.equals(parts[0])) {
+            int offset = tokenOffset(parts);
+            InnertubeEndpoint.RelatedPage page = InnertubeEndpoint.datedHome(offset, config,
+                    InnertubeEndpoint.popularRegion(null, config));
+            boolean feedCards = AppVersion.current().hasWideVideoCards();
+            return protobuf(YoutubeiResponses.homeContinuation(page.videos, feedCards,
+                    feedCards ? feedAvatars(page.videos, config) : NO_AVATARS, System.currentTimeMillis(),
+                    nextToken(HOME_TOKEN, offset, page.videos.size(), page.hasMore, "date")));
+        }
         if (REPLIES_TOKEN.equals(parts[0])) {
             String[] replyArgs = parts[2].split("\\|", 2);
             if (replyArgs.length != 2 || !InnertubeEndpoint.isValidVideoId(replyArgs[0])) return protobuf(new byte[0]);
             String videoId = replyArgs[0];
             String commentId = replyArgs[1];
-            InnertubeEndpoint.ReplyPage page = InnertubeEndpoint.firstRepliesPage(videoId, commentId, config);
+            InnertubeEndpoint.ReplyPage page = skipEmptyReplies(
+                    InnertubeEndpoint.firstRepliesPage(videoId, commentId, config), videoId, commentId, config);
             InnertubeEndpoint.Comment parent = InnertubeEndpoint.findComment(videoId, commentId, config);
             if (parent != null) parent.renderMedia = AppVersion.current().atLeast(15, 33);
             String next = page.continuation.isEmpty() ? ""
@@ -1621,7 +1667,9 @@ private static byte[] text(String s) {
                 return protobuf(new byte[0]);
             }
             if (upstream.isEmpty()) return protobuf(new byte[0]);
-            InnertubeEndpoint.ReplyPage page = InnertubeEndpoint.nextRepliesPage(replyArgs[0], replyArgs[1], upstream, config);
+            InnertubeEndpoint.ReplyPage page = skipEmptyReplies(
+                        InnertubeEndpoint.nextRepliesPage(replyArgs[0], replyArgs[1], upstream, config),
+                        replyArgs[0], replyArgs[1], config);
             String next = page.continuation.isEmpty() || page.continuation.equals(upstream) ? ""
                     : repliesPageToken(replyArgs[0], replyArgs[1], page.continuation);
             return protobuf(YoutubeiResponses.repliesContinuation(page.comments, next, replyArgs[0]));
@@ -2125,7 +2173,8 @@ private static byte[] text(String s) {
                 String commentId = replyArgs[1];
                 boolean forcedReload = commentsReloadPending(videoId);
                 if (forcedReload && YouTubeAuth.signedIn()) ownChannel(config);
-                InnertubeEndpoint.ReplyPage page = InnertubeEndpoint.firstRepliesPage(videoId, commentId, config);
+                InnertubeEndpoint.ReplyPage page = skipEmptyReplies(
+                        InnertubeEndpoint.firstRepliesPage(videoId, commentId, config), videoId, commentId, config);
                 InnertubeEndpoint.Comment parent = InnertubeEndpoint.findComment(videoId, commentId, config);
                 if (parent != null) parent.renderMedia = AppVersion.current().atLeast(15, 33);
                 String next = page.continuation.isEmpty() ? ""
@@ -2147,7 +2196,9 @@ private static byte[] text(String s) {
                     return protobuf(new byte[0]);
                 }
                 if (upstream.isEmpty()) return protobuf(new byte[0]);
-                InnertubeEndpoint.ReplyPage page = InnertubeEndpoint.nextRepliesPage(replyArgs[0], replyArgs[1], upstream, config);
+                InnertubeEndpoint.ReplyPage page = skipEmptyReplies(
+                        InnertubeEndpoint.nextRepliesPage(replyArgs[0], replyArgs[1], upstream, config),
+                        replyArgs[0], replyArgs[1], config);
                 String next = page.continuation.isEmpty() || page.continuation.equals(upstream) ? ""
                         : repliesPageToken(replyArgs[0], replyArgs[1], page.continuation);
                 return protobuf(YoutubeiResponses.repliesContinuation(page.comments, next, replyArgs[0]));
@@ -2205,6 +2256,7 @@ private static byte[] text(String s) {
                 ? LOADERS.submit(new CommentsTask(videoId, COMMENT_PAGE, config)) : null;
         InnertubeEndpoint.WatchPage page = InnertubeEndpoint.watchPage(videoId, PAGE_SIZE, config, context);
         TasteProfile.get(context).rememberWatch(videoId, page.video.channelId);
+        TasteProfile.get(context).rememberWatched(page.video.title, page.video.channel);
         List<InnertubeEndpoint.Comment> comments = new ArrayList<InnertubeEndpoint.Comment>();
         if (commentTask != null) {
             try {
@@ -2216,7 +2268,8 @@ private static byte[] text(String s) {
         // With comments switched on the token of the list belongs to them from the start, even
         // when the first ones were too slow to arrive: a list that still carried the token of
         // the related videos went on loading those under the comments.
-        String relatedToken = withComments ? ""
+        String relatedToken = withComments
+                && !(DateFilter.active() && version >= YoutubeiResponses.PIVOT_BAR_VERSION) ? ""
                 : nextToken(RELATED_TOKEN, 0, page.related.size(), true, videoId);
         // From 12 on the comments continue in their own section, under a sort menu; the older
         // apps continue them as the end of the watch page's list.
@@ -2280,6 +2333,20 @@ private static byte[] text(String s) {
     private static final int QUEUE_SIZE = 100;
 
     /** The comments of a video, which the app asks for with the token of its watch page. */
+    /** Date filter: reads past reply pages that hold only too-new replies, for up to 10 seconds. */
+    private static InnertubeEndpoint.ReplyPage skipEmptyReplies(InnertubeEndpoint.ReplyPage page,
+            String videoId, String commentId, Config config) throws Exception {
+        long deadline = System.currentTimeMillis() + 10000L;
+        while (DateFilter.active() && page.comments.isEmpty() && !page.continuation.isEmpty()
+                && System.currentTimeMillis() < deadline) {
+            InnertubeEndpoint.ReplyPage next = InnertubeEndpoint.nextRepliesPage(videoId, commentId,
+                    page.continuation, config);
+            if (next.continuation.equals(page.continuation)) next.continuation = "";
+            page = next;
+        }
+        return page;
+    }
+
     private NanoHTTPD.Response commentsContinuation(String[] token, Config config, Context context)
             throws Exception {
         String videoId = token[2];
@@ -2290,6 +2357,7 @@ private static byte[] text(String s) {
         boolean newest = NEWEST_COMMENTS_TOKEN.equals(token[0]);
         boolean renderCommentImages = AppVersion.current().atLeast(15, 33);
         String key = "comments_v8_" + videoId + "_" + offset + "_" + token[0]
+                + (DateFilter.active() ? "_d" + DateFilter.cutoff() : "")
                 + (YouTubeAuth.signedIn() ? "_a" : "")
                 + (renderCommentImages ? "_images" : "_filenames");
         byte[] cached = forcedReload ? null : cached(context, key, 15L * 60 * 1000);
@@ -2307,9 +2375,11 @@ private static byte[] text(String s) {
         // still has more behind it, and the list would otherwise end there.
         boolean more = InnertubeEndpoint.hasMoreComments(videoId, offset + page.size(), newest);
         boolean inSection = !COMMENTS_TOKEN.equals(token[0]);
-        String next = nextToken(newest ? NEWEST_COMMENTS_TOKEN
-                        : inSection ? SECTION_COMMENTS_TOKEN : COMMENTS_TOKEN,
-                offset, page.size(), more, videoId);
+        String kind = newest ? NEWEST_COMMENTS_TOKEN : inSection ? SECTION_COMMENTS_TOKEN : COMMENTS_TOKEN;
+        // Nothing old enough yet but YouTube has more: ask for the same place again, do not end the list.
+        String next = page.isEmpty() && more && DateFilter.active()
+                ? continuationToken(kind, offset, videoId)
+                : nextToken(kind, offset, page.size(), more, videoId);
         // A write must replace the entire section (including the panel header and sort state),
         // not append a corrected first page to rows which may still contain the deleted comment.
         boolean reload = forcedReload || offset == 0 && (NEWEST_COMMENTS_TOKEN.equals(token[0])
@@ -2877,7 +2947,10 @@ private static byte[] text(String s) {
         byte[] cached = cached(context, key, 30L * 60 * 1000);
         if (cached != null) return protobuf(cached);
         InnertubeEndpoint.SearchPage page = InnertubeEndpoint.searchPage(
-                searched, offset + 1, PAGE_SIZE, config, context);
+                searched, offset + 1, DateFilter.active() ? DateFilter.BATCH : PAGE_SIZE, config, context);
+        if (DateFilter.active()) {
+            DateFilter.lookAhead(searched, offset + page.videos.size() + DateFilter.BATCH + 1, config);
+        }
         List<InnertubeEndpoint.Video> videos = InnertubeEndpoint.completeFeedVideos(page.videos);
         List<InnertubeEndpoint.Video> shorts = new ArrayList<InnertubeEndpoint.Video>();
         if (searchShelf) {

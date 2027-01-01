@@ -1,0 +1,252 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>token</title></head>
+<body>
+<script>
+/*
+ * po_token.html for the WebView of Android 5.1 and older. The same steps, written in ES5: no
+ * fetch, TLS is left to the app (these WebViews cannot reach YouTube reliably), and the page
+ * talks to the app through prompt(), since addJavascriptInterface is unsafe before Android 4.2.
+ */
+
+/* What BotGuard and the steps below expect and an old WebKit may not have. */
+(function (w) {
+  if (!Function.prototype.bind) {
+    Function.prototype.bind = function (self) {
+      var target = this, first = Array.prototype.slice.call(arguments, 1);
+      function bound() {
+        return target.apply(this instanceof bound ? this : self,
+          first.concat(Array.prototype.slice.call(arguments)));
+      }
+      if (target.prototype) bound.prototype = target.prototype;
+      return bound;
+    };
+  }
+
+  if (!w.Uint8Array) {
+    var Bytes = function (source) {
+      var length = typeof source === "number" ? source : (source ? source.length : 0);
+      this.length = length;
+      for (var i = 0; i < length; i++) {
+        this[i] = typeof source === "number" ? 0 : source[i] & 0xff;
+      }
+    };
+    Bytes.prototype.subarray = function (from, to) {
+      return new Bytes(Array.prototype.slice.call(this, from, to));
+    };
+    Bytes.prototype.set = function (values, offset) {
+      for (var i = 0; i < values.length; i++) this[(offset || 0) + i] = values[i] & 0xff;
+    };
+    w.Uint8Array = Bytes;
+  }
+
+  if (!w.TextEncoder) {
+    w.TextEncoder = function () { };
+    w.TextEncoder.prototype.encode = function (value) {
+      var binary = unescape(encodeURIComponent(value));
+      var bytes = new Uint8Array(binary.length);
+      for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return bytes;
+    };
+  }
+
+  if (!w.Promise) {
+    var P = function (executor) {
+      var state = 0, value, queue = [], self = this;
+      function run(entry) {
+        setTimeout(function () {
+          var handler = state === 1 ? entry.ok : entry.bad;
+          if (typeof handler !== "function") {
+            (state === 1 ? entry.resolve : entry.reject)(value);
+            return;
+          }
+          try { entry.resolve(handler(value)); } catch (error) { entry.reject(error); }
+        }, 0);
+      }
+      function settle(next, result) {
+        state = next;
+        value = result;
+        for (var i = 0; i < queue.length; i++) run(queue[i]);
+        queue = [];
+      }
+      function once() {
+        var used = false;
+        return {
+          resolve: function (result) {
+            if (used) return;
+            used = true;
+            try {
+              if (result === self) throw new TypeError("promise resolved with itself");
+              var then = result && (typeof result === "object" || typeof result === "function")
+                && result.then;
+              if (typeof then === "function") {
+                var inner = once();
+                try { then.call(result, inner.resolve, inner.reject); }
+                catch (error) { inner.reject(error); }
+              } else {
+                settle(1, result);
+              }
+            } catch (error) {
+              settle(2, error);
+            }
+          },
+          reject: function (error) {
+            if (used) return;
+            used = true;
+            settle(2, error);
+          }
+        };
+      }
+      this.then = function (ok, bad) {
+        return new P(function (resolve, reject) {
+          var entry = { ok: ok, bad: bad, resolve: resolve, reject: reject };
+          if (state === 0) queue.push(entry); else run(entry);
+        });
+      };
+      var first = once();
+      try { executor(first.resolve, first.reject); } catch (error) { first.reject(error); }
+    };
+    P.prototype["catch"] = function (bad) { return this.then(undefined, bad); };
+    P.resolve = function (result) { return new P(function (resolve) { resolve(result); }); };
+    P.reject = function (error) { return new P(function (resolve, reject) { reject(error); }); };
+    w.Promise = P;
+  }
+})(window);
+
+(function () {
+  var REQUEST_KEY = "O43z0dpjhgX20SCx4KAo";
+  var requests = {};
+  var nextRequest = 0;
+
+  function tell(message) {
+    window.prompt("ytpo:" + JSON.stringify(message), "");
+  }
+
+  /* The app posts it and calls poTokenResponse with what came back. */
+  function post(path, body) {
+    return new Promise(function (resolve, reject) {
+      var id = String(++nextRequest);
+      requests[id] = { resolve: resolve, reject: reject, path: path };
+      tell({ type: "post", id: id, path: path, body: JSON.stringify(body) });
+    });
+  }
+
+  window.poTokenResponse = function (id, ok, text) {
+    var request = requests[id];
+    if (!request) return;
+    delete requests[id];
+    if (!ok) {
+      request.reject(new Error(request.path + " failed: " + text));
+      return;
+    }
+    try { request.resolve(JSON.parse(text)); } catch (error) { request.reject(error); }
+  };
+
+  function base64ToBytes(value) {
+    var plain = value.replace(/-/g, "+").replace(/_/g, "/").replace(/\./g, "=");
+    while (plain.length % 4 !== 0) plain += "=";
+    var binary = atob(plain);
+    var bytes = new Uint8Array(binary.length);
+    for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
+  /* The challenge is sent with every byte moved along by 97, and is UTF-8. */
+  function descramble(bytes) {
+    var escaped = "";
+    for (var i = 0; i < bytes.length; i++) {
+      escaped += "%" + (0x100 + ((bytes[i] + 97) & 0xff)).toString(16).slice(1);
+    }
+    return decodeURIComponent(escaped);
+  }
+
+  function bytesToBase64Url(bytes) {
+    var binary = "";
+    for (var i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function waitFor(test, timeout) {
+    return new Promise(function (resolve, reject) {
+      var waited = 0;
+      (function again() {
+        if (test()) { resolve(); return; }
+        waited += 50;
+        if (waited >= timeout) { reject(new Error("the program offered no snapshot")); return; }
+        setTimeout(again, 50);
+      })();
+    });
+  }
+
+  function runProgram(program, globalName) {
+    var vm = window[globalName];
+    if (!vm || typeof vm.a !== "function") {
+      throw new Error("the program did not register itself as " + globalName);
+    }
+    var functions = {};
+    var signals = [];
+    return Promise.resolve().then(function () {
+      return vm.a(program, function (snapshot) {
+        functions.snapshot = snapshot;
+      }, true, undefined, function () { });
+    }).then(function () {
+      return waitFor(function () { return typeof functions.snapshot === "function"; }, 15000);
+    }).then(function () {
+      return new Promise(function (resolve, reject) {
+        var answered = false;
+        var failed = setTimeout(function () {
+          if (!answered) reject(new Error("the program did not answer"));
+        }, 20000);
+        function done(response) {
+          if (answered) return;
+          answered = true;
+          clearTimeout(failed);
+          resolve({ response: response, signals: signals });
+        }
+        var result = functions.snapshot(done, [undefined, undefined, signals, undefined]);
+        if (result && typeof result.then === "function") result.then(done, reject);
+      });
+    });
+  }
+
+  window.mintPoToken = function (identifier, callbackId) {
+    var signals = null;
+    post("Create", [REQUEST_KEY]).then(function (created) {
+      var scrambled = created[1];
+      if (!scrambled) throw new Error("the answer carried no challenge");
+      var challenge = JSON.parse(descramble(base64ToBytes(scrambled)));
+      var script = challenge[1];
+      var code = null;
+      if (script && script.length) {
+        for (var i = 0; i < script.length; i++) {
+          if (typeof script[i] === "string" && script[i].length > 0) code = script[i];
+        }
+      }
+      if (!code) throw new Error("the answer carried no program");
+      (0, eval)(code);
+      return runProgram(challenge[4], challenge[5]);
+    }).then(function (result) {
+      signals = result.signals;
+      return post("GenerateIT", [REQUEST_KEY, result.response]);
+    }).then(function (integrity) {
+      var token = integrity && integrity.length ? integrity[0] : null;
+      if (!token) throw new Error("no integrity token");
+      var getMinter = signals && signals.length ? signals[0] : null;
+      if (typeof getMinter !== "function") throw new Error("the program left no way to mint");
+      return getMinter(base64ToBytes(token));
+    }).then(function (mint) {
+      if (typeof mint !== "function") throw new Error("minting gave back no function");
+      return mint(new TextEncoder().encode(identifier));
+    }).then(function (minted) {
+      tell({ type: "token", id: callbackId, token: bytesToBase64Url(minted) });
+    }).then(undefined, function (error) {
+      tell({ type: "error", id: callbackId,
+        message: String(error && error.message ? error.message : error) });
+    });
+  };
+
+  tell({ type: "ready" });
+})();
+</script>
+</body>
+</html>
