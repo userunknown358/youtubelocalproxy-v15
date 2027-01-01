@@ -839,4 +839,4 @@ See [DEVELOPING.md](DEVELOPING.md): how features reach the app, how to find what
 This project is licensed under the MIT License - see the LICENCE.MD file for details.
 
 ## Usage
-You are free to reuse the project to add features, use it in your own innertube backend, or use it as a Cydia/PLE/Any other tweak. 
+You are free to reuse the project to add features, use it in your own innertube backend, or use it as a Cydia/PLE/Any other tweak. Just follow the link: https://github.com/Basket5125/ProjectLegacy#for-developers
